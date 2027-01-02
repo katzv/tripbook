@@ -58,7 +58,46 @@ body {
 .hbtn-nav { padding: 5px 8px; font-size: 12px; gap: 3px; }
 .hbtn.hbtn-cur { background: rgba(255,255,255,0.95); color: var(--primary); }
 .hbtn.hbtn-cur:hover { background: #fff; }
-.hbtn.back.hide { display: none; }
+.hbtn.back.hide, .hbtn.home.hide { display: none; }
+.sum-actions { display: flex; justify-content: flex-end; margin: 4px 0 10px; }
+.sum-sec { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+.sum-sec h3 { font-size: 15px; margin: 0 0 8px; color: var(--primary); }
+.sum-total { font-size: 22px; font-weight: 800; }
+.sum-total span { font-size: 13px; font-weight: 600; color: var(--muted); margin-left: 6px; }
+.sum-total-line { font-weight: 800; margin-top: 6px; }
+.sum-meta { font-size: 12px; color: var(--muted); margin: 2px 0 8px; }
+.sum-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.sum-table th { text-align: left; font-size: 11px; color: var(--muted); font-weight: 700; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.sum-table td { padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.sum-map { height: 320px; border-radius: 10px; overflow: hidden; background: #E5E7EB; margin-bottom: 8px; }
+.sum-empty { color: var(--muted); text-align: center; padding: 18px; font-size: 13px; }
+.sum-export { display: grid; gap: 4px; margin-bottom: 14px; }
+.sum-export label { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; cursor: pointer; }
+.sum-export input { width: 20px; height: 20px; }
+.sum-export-h { font-size: 12px; font-weight: 700; color: var(--muted); margin-top: 6px; }
+.cal-filter-bar { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+.cal-view-toggle { display: flex; gap: 3px; margin-left: auto; }
+.cal-view-toggle button { min-width: 44px; min-height: 44px; font-size: 15px; font-weight: 700; border-radius: 8px; cursor: pointer; border: 1.5px solid var(--primary); background: #fff; color: var(--primary); }
+.cal-view-toggle button.on { background: var(--primary); color: #fff; }
+.cal-list-day { border-bottom: 1px solid var(--border); padding: 8px 4px; }
+.cal-list-day .cal-list-date { font-weight: 700; font-size: 13px; color: var(--primary); margin-bottom: 4px; }
+.cal-list-day.vacant { opacity: .5; }
+.cal7-outside { display: inline-block; font-size: 10px; font-weight: 700; color: #B45309; background: #FEF3C7; border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+.plan-drag-handle { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; margin: -8px 0 -8px -12px; cursor: grab; color: var(--muted); font-size: 16px; flex-shrink: 0; user-select: none; touch-action: none; }
+.plan-dragging { opacity: .5; }
+.plan-drop-target { box-shadow: inset 0 3px 0 var(--primary); }
+.day-hotel-btn { min-height: 44px; min-width: 44px; margin-left: 4px; padding: 0 8px; border: 1px solid currentColor; border-radius: 6px; background: #fff; color: inherit; font-size: 11px; cursor: pointer; }
+.hbtn.home { background: none; font-size: 19px; padding: 6px 8px; border-radius: 50%; width: 44px; height: 44px; min-width: 44px; justify-content: center; }
+/* Progress bar for long operations (G11) */
+#progressBar { position: fixed; top: 58px; left: 0; right: 0; z-index: 400; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.15); padding: 8px 14px 10px; display: none; }
+#progressBar.show { display: block; }
+#progressLabel { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+.prog-track { height: 6px; background: #E5E7EB; border-radius: 3px; overflow: hidden; }
+#progressFill { height: 100%; width: 0; background: var(--primary); transition: width .2s ease; }
+/* Entries waiting to sync or failed (G2, 4) */
+.sync-badge { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; font-size: 12px; font-weight: 600; color: #92400E; }
+.sync-badge.failed { color: var(--danger); }
+.sync-btn { min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 8px; border: 1.5px solid currentColor; background: #fff; color: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
 .htitle { color: #fff; font-size: 17px; font-weight: 700; flex: 1; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hactions { display: flex; gap: 6px; }
 
@@ -475,4 +514,21 @@ td.range-end .drp-day.in-range { border-radius:0 50% 50% 0; }
 .drp-day:disabled, .drp-day.empty { color:#ccc; cursor:default; pointer-events:none; }
 .drp-hint { font-size:12px; color:var(--muted); text-align:center; margin:8px 0 10px; min-height:16px; }
 .drp-btns { display:flex; gap:8px; }
+
+/* G9: every control offers at least a 44 × 44 px target. Controls that look small
+   keep their look and get an invisible larger tap area around them. */
+.btn-sm, .plan-form-sheet .btn-sm, .plan-form-sheet .fc, .tracker-tab, .hbtn, .plan-add-btn, .btn, .fc { min-height: 44px; }
+.hbtn { min-width: 44px; }
+.modal-close-btn, .map-location-btn, .chips-arrow { width: 44px; height: 44px; }
+.plan-pill-del, .plan-bank-chip-del { position: relative; }
+.plan-pill-del::before, .plan-bank-chip-del::before { content: ''; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+/* G12: when the app was last updated, a quiet line at the foot of the home screen */
+.app-updated { text-align:center; font-size:11px; color:var(--muted); padding:16px 0 8px; }
+/* D3: the fee on each expense, a very small field on the rate line, still a 44 px tap area (G9) */
+.rate-row .fee-inline { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); min-height: 44px; cursor: text; margin-left: auto; }
+.rate-row .fee-inline input { width: 3.2em; font-size: 11px; padding: 1px 3px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: inherit; text-align: right; }
+/* G9.4: room under every list, so the + button never covers the last row */
+.main { padding-bottom: 96px; }
+/* G9.3: on a phone the screen buttons show only their icons, so all four fit beside Back and Home */
+@media (max-width: 520px) { .hbtn-nav .nav-label { display: none; } .hbtn-nav { min-width: 44px; justify-content: center; padding: 5px 4px; font-size: 16px; } .header { padding: 0 8px; } .htitle { padding: 0 4px; } }
 </style>

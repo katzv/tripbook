@@ -295,10 +295,3 @@ test('81.1 plan.import.invalid: text that is not a JSON list is refused', () => 
 
 // ---- Not built yet: no server operation exists to test (status: new) ----
 
-test.todo('102.1 summary.spending.matchesReport: no trip summary exists yet');
-test.todo('103.1 summary.hotels.perNight: no trip summary exists yet');
-test.todo('103.2 summary.hotels.mergeByName: no trip summary exists yet');
-test.todo('105.1–105.5 drive.*: no driving-distance estimate exists yet');
-test.todo('107.1 summary.export.partsSelected / summary.export.sheet: no summary export exists yet');
-test.todo('108.1 backup.complete / 108.2 backup.roundTrip: no backup exists yet');
-test.todo('109.1–109.3 restore.*: no restore exists yet');

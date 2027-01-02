@@ -58,7 +58,7 @@ test('D1.3 dates.migrateLegacy: check-ins keep their time order after the change
   assert.deepEqual(s.loadCheckins(id).map(c => [c.name, c.timestamp]), [['a', '2025-03-10T09:00'], ['b', '2025-03-10T13:00']]);
 });
 
-test('75.1 sheetExport.carriedHotel: a day\'s hotel passed with the day (carried over, D6.2) is written in the footer', () => {
+test('75.3 sheetExport.carriedHotel: a day\'s hotel passed with the day (carried over, D6.2) is written in the footer', () => {
   const s = createServer();
   const day = dd => ({ dd, mm: '03', inRange: true, desc: '', cis: [] });
   const week = ['09', '10', '11', '12', '13', '14', '15'].map(day);

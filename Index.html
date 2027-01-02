@@ -9,9 +9,11 @@
 <title>TripBook</title>
 <?!= include('Shared') ?>
 <?!= include('Constants') ?>
+<?!= include('Version') ?>
 <?!= include('State') ?>
 <?!= include('MapService') ?>
 <?!= include('Core') ?>
+<?!= include('Sync') ?>
 </head>
 <body>
 
@@ -26,10 +28,17 @@
 
 <!-- Header -->
 <header class="header">
-  <button class="hbtn back hide" id="hBack" onclick="goBack()">&#8592;</button>
+  <button class="hbtn back hide" id="hBack" onclick="goBack()" aria-label="Back" title="Back">&#8592;</button>
+  <button class="hbtn home hide" id="hHome" onclick="goHome()" aria-label="Home: all trips" title="All trips">&#127968;</button>
   <span class="htitle" id="hTitle">✈ TripBook</span>
   <div class="hactions" id="hActions"></div>
 </header>
+
+<!-- Progress bar for long operations (G11) -->
+<div id="progressBar" role="progressbar" aria-live="polite">
+  <div id="progressLabel">Working…</div>
+  <div class="prog-track"><div id="progressFill"></div></div>
+</div>
 
 <!-- FAB -->
 <button id="fab" class="hide">+</button>
@@ -79,8 +88,8 @@
       <div style="font-size:12px;font-weight:700;color:#92400E;margin-bottom:3px">⚠️ Already in bank</div>
       <div style="font-size:12px;color:#92400E;margin-bottom:8px">A place with this name and location is already saved.</div>
       <div style="display:flex;gap:8px;justify-content:flex-end">
-        <button class="btn btn-outline btn-sm" onclick="_hideDupeWarn()" style="font-size:11px;min-height:26px;padding:4px 10px">Keep editing</button>
-        <button class="btn btn-accent btn-sm" onclick="_saveAnyway()" style="font-size:11px;min-height:26px;padding:4px 10px">Add anyway</button>
+        <button class="btn btn-outline btn-sm" onclick="_hideDupeWarn()" style="font-size:12px;min-height:44px;padding:4px 12px">Keep editing</button>
+        <button class="btn btn-accent btn-sm" onclick="_saveAnyway()" style="font-size:12px;min-height:44px;padding:4px 12px">Add anyway</button>
       </div>
     </div>
     <div class="btn-row">
@@ -100,6 +109,7 @@
   <?!= include('ReportScreen') ?>
   <?!= include('TrackerScreen') ?>
   <?!= include('PlannerScreen') ?>
+  <?!= include('SummaryScreen') ?>
 </main>
 
 <?!= include('MapPicker') ?>

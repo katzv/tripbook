@@ -2,13 +2,14 @@
 function loadReport() {
   document.getElementById('reportContent').innerHTML =
     '<div style="text-align:center;padding:48px;color:var(--muted)">Generating report…</div>';
-  google.script.run
-    .withSuccessHandler(renderReport)
-    .withFailureHandler(err => {
+  runLong('getReport', [S.currentTrip.id], {
+    label: 'Generating the report…',
+    ok: renderReport,
+    fail: err => {
       document.getElementById('reportContent').innerHTML =
-        `<div style="color:var(--danger);padding:20px">Error: ${err.message}</div>`;
-    })
-    .getReport(S.currentTrip.id);
+        `<div style="color:var(--danger);padding:20px">Error: ${esc(err.message)}</div>`;
+    }
+  });
 }
 
 function renderReport(r) {
@@ -52,7 +53,7 @@ function renderReport(r) {
     <div class="card">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
         <div class="sec-label" style="margin:0">Spending by Category</div>
-        <select id="reportCurrSel" class="fc" style="width:auto;padding:5px 28px 5px 10px;font-size:13px;min-height:32px" onchange="S.reportCurrency=this.value;renderPieLegend()">
+        <select id="reportCurrSel" class="fc" style="width:auto;padding:5px 28px 5px 10px;font-size:13px;min-height:44px" onchange="S.reportCurrency=this.value;renderPieLegend()">
           <option value="ILS"${(S.reportCurrency||'ILS')==='ILS'?' selected':''}>ILS ₪</option>
           <option value="USD"${S.reportCurrency==='USD'?' selected':''}>USD $</option>
           <option value="EUR"${S.reportCurrency==='EUR'?' selected':''}>EUR €</option>
@@ -106,6 +107,8 @@ function renderReport(r) {
     </div>`;
 
   r.categories.sort((a, b) => b.totalILS - a.totalILS);
+  // The category rows don't wait for the chart library, so they show even if it fails to load.
+  renderPieLegend();
 
   loadChartJs(() => {
     if (S.pieChart) { S.pieChart.destroy(); S.pieChart = null; }
@@ -179,9 +182,14 @@ function renderPieLegend() {
       const val  = catAmt(cat);
       const pct  = r.totalILS ? ((cat.totalILS / r.totalILS) * 100).toFixed(1) : '0';
       const totStr = val != null ? sym + fmt(val) : '–';
-      const avgStr = (val != null && days > 0) ? sym + fmt(val / days) : '–';
-      const avgLabel = cat.type === 'Lodging'
-        ? '<span onclick="showHotelAverages()" style="cursor:pointer;text-decoration:underline">Hotel AVG</span>'
+      // Lodging is averaged per night of the trip (D5.4), every other category per day.
+      const lodging = cat.type === 'Lodging';
+      const nights = r.nights != null ? r.nights : Math.max(0, days - 1);
+      const avgStr = lodging
+        ? ((val != null && nights > 0) ? sym + fmt(val / nights) : '–')
+        : ((val != null && days > 0) ? sym + fmt(val / days) : '–');
+      const avgLabel = lodging
+        ? 'per night · <span onclick="showHotelAverages()" style="cursor:pointer;text-decoration:underline">per hotel</span>'
         : '(avg/day)';
       return '<div style="display:flex;align-items:flex-start;gap:8px;background:#F8F9FB;border-radius:9px;padding:8px 10px;flex:1;min-width:130px">' +
         '<div style="width:10px;height:10px;border-radius:50%;background:' + col + ';margin-top:4px;flex-shrink:0"></div>' +

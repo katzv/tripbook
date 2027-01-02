@@ -342,7 +342,7 @@ test('98.2 planMap.menu.closesOnDismiss: the pin menu closes when the user taps 
   app.close();
 });
 
-test('map.noErrors: opening and redrawing the Planner map raises no errors', async () => {
+test('92.2 map.noErrors: opening and redrawing the Planner map raises no errors', async () => {
   const app = await plannerMap(bankTrip);
   app.run('initPlannerMap()');
   await app.settle(60);
@@ -417,4 +417,39 @@ test('G10.7 map.myLocation.sameZoom: "my location" in the picker zooms to the sa
   await app.settle();
   assert.equal(app.pmap.getZoom(), 16);
   assert.deepEqual(app.json('_mpCoords'), VIENNA);
+});
+
+// ---- G8.1, G8.2 Google's own look and gestures on every map ----
+
+async function allMaps() {
+  let id;
+  const app = await openApp({ maps: true, setup: s => { id = standardTrip(s); mapTrip(s, id); bankTrip(s, id); } });
+  app.run(`openTrip(${JSON.stringify(id)}); navigate('tracker')`);
+  await app.settle(100);
+  app.run("switchTrackerTab('map')"); await app.settle(150);
+  app.run("navigate('planner'); switchPlannerTab('map')"); await app.settle(200);
+  app.run("navigate('summary')"); await app.settle(300);
+  app.run("navigate('tracker'); showCheckinForm(); openMapPicker('checkin')"); await app.settle(150);
+  return app;
+}
+
+test('G8.1 map.googleStyle: every map uses Google\'s standard style, with place names and points of interest shown', async () => {
+  const app = await allMaps();
+  assert.ok(app.maps.maps.length >= 3, 'maps drawn: ' + app.maps.maps.length);
+  for (const m of app.maps.maps) {
+    assert.equal(m.opts.styles, undefined, 'no custom style hides labels or places');
+    assert.notEqual(m.opts.clickableIcons, false, 'points of interest stay tappable');
+    assert.ok(!m.opts.mapTypeId || m.opts.mapTypeId === 'roadmap');
+  }
+  app.close();
+});
+
+test('G8.2 map.gestures: every map pans and zooms with one finger as in Google Maps, with zoom kept on', async () => {
+  const app = await allMaps();
+  for (const m of app.maps.maps) {
+    assert.equal(m.opts.gestureHandling, 'greedy', 'one-finger moves');
+    assert.notEqual(m.opts.zoomControl, false);
+    assert.notEqual(m.opts.draggable, false);
+  }
+  app.close();
 });

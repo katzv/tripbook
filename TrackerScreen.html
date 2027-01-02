@@ -59,7 +59,7 @@
   <div id="panel-map" style="display:none">
     <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:8px">
       <div id="trackerAdvancedWrap" style="position:relative;margin-left:auto">
-        <button type="button" class="btn btn-outline btn-sm" aria-haspopup="true" aria-expanded="false" onclick="toggleTrackerAdvancedMenu(event)" style="padding:5px 10px;min-height:32px;font-size:11px;white-space:nowrap">Advanced &#9662;</button>
+        <button type="button" class="btn btn-outline btn-sm" aria-haspopup="true" aria-expanded="false" onclick="toggleTrackerAdvancedMenu(event)" style="padding:5px 10px;min-height:44px;font-size:11px;white-space:nowrap">Advanced &#9662;</button>
         <div id="trackerAdvancedMenu" style="display:none;position:absolute;right:0;top:calc(100% + 4px);z-index:100;min-width:180px;padding:4px;background:var(--card);border:1px solid var(--border);border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.16)">
           <button type="button" onclick="closeTrackerAdvancedMenu();repairTrackerPlaceIds()" style="display:block;width:100%;padding:9px 10px;text-align:left;background:none;border:0;border-radius:7px;color:var(--text);font-size:12px;cursor:pointer">&#128269; Repair map links</button>
           <button type="button" onclick="closeTrackerAdvancedMenu();exportTrackerKml()" style="display:block;width:100%;padding:9px 10px;text-align:left;background:none;border:0;border-radius:7px;color:var(--text);font-size:12px;cursor:pointer">&#128229; Export KML</button>
@@ -118,11 +118,7 @@ function _filterTrackerTypeList(value) {
   _trackerTypeKbIdx = -1;
   const raw = (value || '').trim();
   const query = raw.replace(/^[^\w]+\s*/, '').toLowerCase();
-  const keys = Object.keys(LOCATION_TYPES).filter(key => {
-    if (!raw) return true;
-    const type = LOCATION_TYPES[key];
-    return type.label.toLowerCase().includes(query) || (type.search && type.search.toLowerCase().includes(query));
-  }).sort((a, b) => LOCATION_TYPES[a].label.localeCompare(LOCATION_TYPES[b].label));
+  const keys = searchLocationTypes(Object.keys(LOCATION_TYPES), raw ? query : '');
   _renderTrackerTypeList(keys);
 }
 
@@ -166,6 +162,7 @@ function showCheckinForm() {
   S.selectedGooglePlaceId = null;
   S.selectedGooglePlaceName = '';
   S.selectedGooglePlaceDisplayName = '';
+  S.selectedLocalName = '';
   const _now = new Date();
   document.getElementById('ciName').value = '';
   document.getElementById('ciDate').value = today();
@@ -174,12 +171,25 @@ function showCheckinForm() {
   document.getElementById('ciSaveBtn').textContent = '📍 Check In';
   hideSuggestions();
   document.getElementById('ci-form-wrap').style.display = 'block';
+  S._ciFormOpen = true;
   acquireGPS();
   setTimeout(() => document.getElementById('ciName').focus(), 100);
 }
 
+// The + button: a new check-in being typed stays as typed (61.3); otherwise a fresh form.
+function fabCheckin() {
+  const wrap = document.getElementById('ci-form-wrap');
+  if (S._ciFormOpen && !S.editingCheckinId && document.getElementById('ciName').value.trim()) {
+    wrap.style.display = 'block';
+    document.getElementById('ciName').focus();
+    return;
+  }
+  showCheckinForm();
+}
+
 function cancelCheckin() {
   S.editingCheckinId = null;
+  S._ciFormOpen = false;
   document.getElementById('ci-form-wrap').style.display = 'none';
   const typeList = document.getElementById('ciTypeList');
   if (typeList) typeList.style.display = 'none';
@@ -194,14 +204,14 @@ function acquireGPS() {
       S.gpsCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
       S.checkinDeviceCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
       S.gpsSource = 'gps';
-      setGpsStatus('ok', 'GPS: ' + S.gpsCoords.lat.toFixed(5) + ', ' + S.gpsCoords.lng.toFixed(5));
+      setGpsStatus('ok', 'Location found: ' + S.gpsCoords.lat.toFixed(5) + ', ' + S.gpsCoords.lng.toFixed(5));
       if (!document.getElementById('ciName').value.trim()) fetchNearbySuggestions();
     },
     () => {
       S.gpsCoords = null;
       S.checkinDeviceCoords = null;
       S.gpsSource = 'none';
-      setGpsStatus('err', 'GPS unavailable — type a place name');
+      setGpsStatus('err', 'Location not available — type a place name, or save without a location');
     },
     { enableHighAccuracy: true, timeout: 10000 }
   );
@@ -226,6 +236,7 @@ function onCiNameInput() {
   if (q !== (S.selectedGooglePlaceName || '')) {
     S.selectedGooglePlaceId = null;
     S.selectedGooglePlaceDisplayName = '';
+    S.selectedLocalName = '';
   }
   clearTimeout(S.suggestTimer);
   if (!q) {
@@ -342,6 +353,26 @@ function hideSuggestions() {
   if (list) list.style.display = 'none';
 }
 
+// The place's name in the trip country's language (64.3), kept next to the English
+// one so both can be shown. Nothing is asked for English-speaking countries.
+function _tripLanguage() {
+  const first = String((S.currentTrip && S.currentTrip.country) || '').split(',')[0].trim().toLowerCase();
+  return COUNTRY_LANGUAGE[first] || '';
+}
+
+function _lookupLocalName(placeId) {
+  const lang = _tripLanguage();
+  if (!lang || !window.google || !google.maps || !google.maps.places || !google.maps.places.Place) return;
+  try {
+    const place = new google.maps.places.Place({ id: placeId, requestedLanguage: lang });
+    place.fetchFields({ fields: ['displayName'] }).then(() => {
+      if (S.selectedGooglePlaceId !== placeId) return;   // the user picked something else meanwhile
+      const local = String(place.displayName || '').trim();
+      if (local && _trackerNormalizePlaceName(local) !== _trackerNormalizePlaceName(S.selectedGooglePlaceDisplayName || '')) S.selectedLocalName = local;
+    }).catch(() => {});
+  } catch (e) { /* no local name: the English one is shown alone */ }
+}
+
 function selectSuggestion(el) {
   const name    = el.getAttribute('data-name');
   const latRaw  = el.getAttribute('data-lat');
@@ -352,6 +383,8 @@ function selectSuggestion(el) {
   S.selectedGooglePlaceId = placeId || null;
   S.selectedGooglePlaceName = name;
   S.selectedGooglePlaceDisplayName = name;
+  S.selectedLocalName = '';
+  if (placeId) _lookupLocalName(placeId);
   const type    = el.getAttribute('data-type') || '';
   document.getElementById('ciName').value = name;
   hideSuggestions();
@@ -386,8 +419,6 @@ function saveCheckinUI() {
   const name = (document.getElementById('ciName').value || '').trim();
   if (!name) { toast('Enter a place name', 'err'); return; }
   const type = document.getElementById('ciType').value;
-  const btn  = document.getElementById('ciSaveBtn');
-  btn.disabled = true; btn.textContent = 'Saving…';
 
   const dateVal = document.getElementById('ciDate').value;
   const timeVal = document.getElementById('ciTime').value;
@@ -402,39 +433,34 @@ function saveCheckinUI() {
     lng:       S.gpsCoords ? S.gpsCoords.lng : null,
     googlePlaceId: S.selectedGooglePlaceId || null,
     googlePlaceName: S.selectedGooglePlaceDisplayName || null,
+    localName: S.selectedLocalName || '',
     gpsSource: S.gpsSource || 'none'
   };
 
-  const onErr = err => {
-    btn.disabled = false; btn.textContent = S.editingCheckinId ? '✓ Update' : '📍 Check In';
-    toast('Error: ' + err.message, 'err');
-  };
-
-  if (S.editingCheckinId) {
-    data.id = S.editingCheckinId;
-    google.script.run
-      .withSuccessHandler(res => {
-        if (!res || !res.success) { onErr({ message: (res && res.error) || 'Update failed' }); return; }
-        btn.disabled = false; btn.textContent = '✓ Update';
-        cancelCheckin();
-        refreshCheckinOrder();
-        toast('Check-in updated!', 'ok');
-      })
-      .withFailureHandler(onErr)
-      .updateCheckin(data);
-  } else {
-    google.script.run
-      .withSuccessHandler(res => {
-        btn.disabled = false; btn.textContent = '📍 Check In';
-        if (res && res.success) {
-          cancelCheckin();
-          refreshCheckinOrder();
-          toast('Checked in!', 'ok');
-        } else toast('Save failed', 'err');
-      })
-      .withFailureHandler(onErr)
-      .saveCheckin(data);
+  // Shown in the list at once and sent in the background; offline it waits (G2, P2).
+  const editing = S.editingCheckinId;
+  if (editing) {
+    data.id = editing;
+    const current = trackerCheckins().find(c => c.id === editing);
+    if (current && current.rev) data.basedOn = current.rev;
   }
+  queueEntry('checkin', editing && String(editing).indexOf('local-') !== 0 ? 'updateCheckin' : 'saveCheckin', data);
+  if (!navigator.onLine) toast('Saved on this device. It will sync when you are back online.', 'ok');
+  cancelCheckin();
+  renderTrackerViews();
+}
+
+// The trip's check-ins, with those still waiting on this device (G2).
+function trackerCheckins() {
+  return withOutbox('checkin', S.currentTrip.id, S.checkins || []);
+}
+
+function renderTrackerViews() {
+  const sum = document.getElementById('view-summary');
+  if (sum && sum.classList.contains('active')) { renderSummary(); return; }
+  if (S.trackerTab === 'list') renderCheckinList();
+  if (S.trackerTab === 'cal')  buildCalendar();
+  if (S.trackerTab === 'map')  setTimeout(initTrackerMap, 50);
 }
 
 // Re-read the persisted sequence after a mutation so the current view reflects
@@ -443,9 +469,8 @@ function refreshCheckinOrder() {
   google.script.run
     .withSuccessHandler(cis => {
       S.checkins = cis || [];
-      if (S.trackerTab === 'list') renderCheckinList();
-      if (S.trackerTab === 'cal')  buildCalendar();
-      if (S.trackerTab === 'map')  setTimeout(initTrackerMap, 50);
+      S._ciTrip = S.currentTrip.id;
+      renderTrackerViews();
     })
     .withFailureHandler(err => toast('Could not refresh check-ins: ' + err.message, 'err'))
     .loadCheckins(S.currentTrip.id);
@@ -454,14 +479,16 @@ function refreshCheckinOrder() {
 function loadCheckins() {
   const el = document.getElementById('ciList');
   if (el) el.innerHTML = '<div style="text-align:center;padding:32px;color:var(--muted)">Loading…</div>';
-  let _cis = null, _descs = null;
+  let _cis = null, _descs = null, _picks = null;
+  const tripId = S.currentTrip.id;
   function _onBoth() {
-    if (_cis === null || _descs === null) return;
+    if (_cis === null || _descs === null || _picks === null) return;
+    if (!S.currentTrip || S.currentTrip.id !== tripId) return;
     S.checkins = _cis;
     S.calDescs = _descs;
-    if (S.trackerTab === 'list') renderCheckinList();
-    if (S.trackerTab === 'cal')  buildCalendar();
-    if (S.trackerTab === 'map')  setTimeout(initTrackerMap, 50);
+    S.dayHotels = _picks;
+    S._ciTrip = tripId;
+    renderTrackerViews();
   }
   google.script.run
     .withSuccessHandler(cis => { _cis = cis || []; _onBoth(); })
@@ -473,6 +500,10 @@ function loadCheckins() {
     .withSuccessHandler(descs => { _descs = descs || {}; _onBoth(); })
     .withFailureHandler(() => { _descs = {}; _onBoth(); })
     .getCalDescs(S.currentTrip.id);
+  google.script.run
+    .withSuccessHandler(picks => { _picks = picks || {}; _onBoth(); })
+    .withFailureHandler(() => { _picks = {}; _onBoth(); })
+    .getDayHotels(S.currentTrip.id);
 }
 
 function compareCheckinsByTime(a, b) {
@@ -486,7 +517,8 @@ function compareCheckinsByTime(a, b) {
 function renderCheckinList() {
   const el = document.getElementById('ciList');
   if (!el) return;
-  if (!S.checkins.length) {
+  const all = trackerCheckins();
+  if (!all.length) {
     el.innerHTML = `
       <div class="empty">
         <div class="empty-icon">📍</div>
@@ -496,7 +528,7 @@ function renderCheckinList() {
     return;
   }
   const groups = {};
-  [...S.checkins].forEach(c => {
+  all.forEach(c => {
     const d = localDateStr(c.timestamp);
     if (!groups[d]) groups[d] = [];
     groups[d].push(c);
@@ -522,8 +554,9 @@ function checkinCard(c) {
       <div class="ci-icon" style="background:${col}22;color:${col}">${icon}</div>
       <div class="ci-body">
         <div class="ci-name">${esc(trackerLocationLabel(c))}</div>
-        <div class="ci-time">${fmtCheckinTime(c.timestamp)}</div>
-        ${gpsInfo ? `<div class="ci-gps">${gpsInfo}</div>` : ''}
+        <div class="ci-time">${esc(meta.label || '')} · ${fmtCheckinTime(c.timestamp)}</div>
+        ${gpsInfo ? `<div class="ci-gps">${gpsInfo}</div>` : '<div class="ci-gps">No location</div>'}
+        ${syncBadge(c)}
       </div>
       <button class="trip-del-btn" type="button" title="Edit check-in" aria-label="Edit ${esc(c.name)}"
               onclick="event.stopPropagation();editCheckinUI('${c.id}')">&#9998;</button>
@@ -533,7 +566,7 @@ function checkinCard(c) {
 }
 
 function editCheckinUI(id) {
-  const c = S.checkins.find(x => x.id === id);
+  const c = trackerCheckins().find(x => x.id === id);
   if (!c) return;
   S.editingCheckinId = id;
   S.checkinDeviceCoords = null;
@@ -542,6 +575,7 @@ function editCheckinUI(id) {
   S.selectedGooglePlaceId = c.googlePlaceId || null;
   S.selectedGooglePlaceName = c.googlePlaceId ? (c.name || '') : '';
   S.selectedGooglePlaceDisplayName = c.googlePlaceId ? (c.googlePlaceName || c.name || '') : '';
+  S.selectedLocalName = c.localName || '';
   const _d = new Date(c.timestamp);
   document.getElementById('ciName').value = c.name || '';
   document.getElementById('ciDate').value = localDateStr(c.timestamp);
@@ -555,6 +589,7 @@ function editCheckinUI(id) {
     setGpsStatus('err', 'No GPS — type to search');
   }
   document.getElementById('ci-form-wrap').style.display = 'block';
+  S._ciFormOpen = true;
   setTimeout(() => {
     document.getElementById('ci-form-wrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
     document.getElementById('ciName').focus();
@@ -562,23 +597,19 @@ function editCheckinUI(id) {
 }
 
 function confirmDeleteCheckin(id) {
-  const c = S.checkins.find(x => x.id === id);
-  showModal('Delete Check-in', `
-    <p style="color:var(--muted);margin-bottom:16px">
-      Delete "<strong>${esc(c ? c.name : '')}</strong>"? This cannot be undone.
-    </p>
-    <div class="btn-row">
-      <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
-      <button class="btn btn-danger" onclick="doDeleteCheckin('${id}')">Delete</button>
-    </div>`);
+  const c = trackerCheckins().find(x => x.id === id);
+  confirmDelete('Delete Check-in', 'Delete "' + (c ? c.name : '') + '"? This cannot be undone.', () => doDeleteCheckin(id));
 }
 
 function doDeleteCheckin(id) {
-  closeModal();
+  if (String(id).indexOf('local-') === 0) {
+    const serverId = outboxDelete(id);
+    if (!serverId) { renderTrackerViews(); toast('Check-in deleted', 'ok'); return; }
+    id = serverId;   // it already reached the server
+  }
+  if (!navigator.onLine) { toast('You are offline. Deleting needs a connection.', 'err'); return; }
   S.checkins = S.checkins.filter(c => c.id !== id);
-  renderCheckinList();
-  if (S.trackerTab === 'cal') buildCalendar();
-  if (S.trackerTab === 'map') setTimeout(initTrackerMap, 50);
+  renderTrackerViews();
   toast('Check-in deleted', 'ok');
   google.script.run
     .withFailureHandler(err => toast('Error deleting check-in: ' + err.message, 'err'))
@@ -610,15 +641,19 @@ function toggleCalLang() {
 }
 
 function buildCalendar() {
-  const el = document.getElementById('calContent');
+  // The summary shows the same calendar (106); it draws there while the summary is open.
+  const inSummary = document.getElementById('view-summary') && document.getElementById('view-summary').classList.contains('active');
+  const el = document.getElementById(inSummary ? 'sumCalContent' : 'calContent');
+  S.calWeeks = [];   // never left holding another trip's calendar
   if (!el) return;
-  if (!S.checkins.length) {
+  const all = trackerCheckins();
+  if (!all.length) {
     el.innerHTML = '<div style="color:var(--muted);text-align:center;padding:32px">No check-ins yet</div>';
     return;
   }
 
   const groups = {};
-  [...S.checkins].forEach(c => {
+  all.forEach(c => {
     const d = localDateStr(c.timestamp);
     if (!groups[d]) groups[d] = [];
     groups[d].push(c);
@@ -649,7 +684,7 @@ function buildCalendar() {
     for (let i = 0; i < 7; i++) {
       const ds    = cur.toISOString().split('T')[0];
       const cis   = groups[ds] || [];
-      const hotel = ds > dataLast ? null : trackerDayHotel(cis, lastNight);
+      const hotel = ds > dataLast ? null : trackerDayHotel(cis, lastNight, (S.dayHotels || {})[ds]);
       lastNight = hotel;
       const dd    = String(cur.getUTCDate()).padStart(2, '0');
       const mm    = String(cur.getUTCMonth() + 1).padStart(2, '0');
@@ -668,7 +703,8 @@ function buildCalendar() {
   const bodyRows = weeks.map(week => {
     const tds = week.map(day => {
       const cls   = 'cal7-cell' + (day.inRange ? '' : ' vacant');
-      const pills = day.cis.map(c => {
+      // The night's hotel shows in the footer only (65); other check-ins, other hotels included, above it.
+      const pills = day.cis.filter(c => c !== day.hotel).map(c => {
         const typeMeta = trackerTypeMeta(c.type);
         const col = typeMeta.color || '#9E9E9E';
         const mapsUrl = 'https://www.google.com/maps/search/?api=1&amp;query=' + encodeURIComponent(c.name || '') +
@@ -677,11 +713,11 @@ function buildCalendar() {
       }).join('');
       const hotelUrl = day.hotel ? 'https://www.google.com/maps/search/?api=1&amp;query=' + encodeURIComponent(day.hotel.name || '') +
         (day.hotel.googlePlaceId ? '&amp;query_place_id=' + encodeURIComponent(day.hotel.googlePlaceId) : '') : '';
-      const foot = (day.hotel && day.inRange) ? '<div class="cal7-foot">🏨 <a href="' + hotelUrl + '" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">' + esc(day.hotel.name) + '</a></div>' : '';
+      const foot = (day.hotel && day.inRange) ? '<div class="cal7-foot">🏨 <a href="' + hotelUrl + '" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">' + esc(trackerLocationLabel(day.hotel)) + '</a>' + _dayHotelChangeBtn(day) + '</div>' : '';
       const descText = (S.calDescs && S.calDescs[day.ds]) || '';
       const hdrCls = day.inRange ? ' cal7-hdr-edit' : '';
       const hdrClick = day.inRange ? ' onclick="editCalDesc(\'' + day.ds + '\')"' : '';
-      const descSpan = (descText && day.inRange) ? ' <span class="cal7-hdr-desc">' + esc(descText) + '</span>' : '';
+      const descSpan = (descText && day.inRange) ? ' <span class="cal7-hdr-desc" dir="auto">' + esc(descText) + '</span>' : '';
       return '<td class="' + cls + '"><div class="cal7-inner">' +
              '<div class="cal7-hdr' + hdrCls + '"' + hdrClick + '>' + day.dd + '/' + day.mm + descSpan + '</div>' +
              '<div class="cal7-body">' + pills + '</div>' +
@@ -690,19 +726,31 @@ function buildCalendar() {
     return '<tr>' + tds + '</tr>';
   }).join('');
 
-  const fv = S.calFilterFrom || '';
-  const tv = S.calFilterTo   || '';
-  const hasFilter = fv || tv;
-  let filterBar = '<div style="display:flex;gap:6px;align-items:center;margin-bottom:10px;flex-wrap:wrap">' +
-    '<span style="font-size:11px;font-weight:700;color:var(--muted);white-space:nowrap">From</span>' +
-    '<input type="date" class="fc" style="width:132px;padding:5px 8px;font-size:12px;min-height:32px" value="' + fv + '" onchange="S.calFilterFrom=this.value||null;buildCalendar()">' +
-    '<span style="font-size:11px;font-weight:700;color:var(--muted);white-space:nowrap">To</span>' +
-    '<input type="date" class="fc" style="width:132px;padding:5px 8px;font-size:12px;min-height:32px" value="' + tv + '" onchange="S.calFilterTo=this.value||null;buildCalendar()">';
-  if (hasFilter) {
-    filterBar += '<button class="btn btn-outline btn-sm" style="padding:5px 10px;min-height:32px;font-size:11px;white-space:nowrap" onclick="S.calFilterFrom=null;S.calFilterTo=null;buildCalendar()">&#10005; Clear</button>';
+  // The range defaults to the first and last check-in (66); one calendar picks it (G3).
+  const isList = S.trackerCalView === 'list';
+  const filterBar = calFilterBar({
+    ctx: 'trackerCal', from: S.calFilterFrom || dataFirst, to: S.calFilterTo || dataLast, isList,
+    clearJs: 'S.calFilterFrom=null;S.calFilterTo=null;buildCalendar()',
+    gridJs: "S.trackerCalView='grid';buildCalendar()", listJs: "S.trackerCalView='list';buildCalendar()",
+    extra: '<button type="button" class="btn btn-outline btn-sm" onclick="exportCalendar(this)">&#128229; Export</button>'
+  });
+
+  if (isList) {
+    // The same days as the grid, one under another (G10.3, 65).
+    el.innerHTML = filterBar + '<div class="cal-list">' + weeks.flatMap(w => w).filter(d => d.inRange).map(day => {
+      const descText = (S.calDescs && S.calDescs[day.ds]) || '';
+      const di = new Date(day.ds + 'T12:00:00Z').getUTCDay();
+      const rows = day.cis.filter(c => c !== day.hotel).map(c => {
+        const m = trackerTypeMeta(c.type);
+        return '<div style="font-size:13px;padding:2px 0">' + (m.icon || '') + ' ' + esc(trackerLocationLabel(c)) + ' <span style="color:var(--muted);font-size:11px">' + esc(fmtCheckinTime(c.timestamp).split(', ').pop()) + '</span></div>';
+      }).join('');
+      const hotel = day.hotel ? '<div class="cal7-foot" style="margin-top:4px">🏨 ' + esc(trackerLocationLabel(day.hotel)) + _dayHotelChangeBtn(day) + '</div>' : '';
+      return '<div class="cal-list-day"><div class="cal-list-date cal7-hdr-edit" onclick="editCalDesc(\'' + day.ds + '\')">' +
+        CAL_DOW_EN[di] + ' ' + day.dd + '/' + day.mm + (descText ? ' <span class="cal7-hdr-desc" dir="auto">' + esc(descText) + '</span>' : '') + '</div>' +
+        (rows || '<div style="font-size:12px;color:var(--muted)">No check-ins</div>') + hotel + '</div>';
+    }).join('') + '</div>';
+    return;
   }
-  filterBar += '<button class="btn btn-outline btn-sm" style="padding:5px 10px;min-height:32px;font-size:11px;white-space:nowrap;margin-left:auto" onclick="exportCalendar()">&#128229; Export</button>';
-  filterBar += '</div>';
 
   el.innerHTML = filterBar + dowRow +
     '<div class="cal7-wrap"><table class="cal7-table"><tbody>' + bodyRows + '</tbody></table></div>';
@@ -741,10 +789,26 @@ function _doSaveCalDesc(dateStr, text) {
     .saveCalDesc(S.currentTrip.id, dateStr, trimmed);
 }
 
-function exportCalendar() {
+function exportCalendar(btn) {
   if (!S.calWeeks || !S.calWeeks.length) { toast('Build the calendar first', 'err'); return; }
-  toast('Creating Google Sheet…', '');
-  const params = {
+  const params = calendarExportParams();
+  runLong('exportCalendarToSheet', [params], {
+    label: 'Creating the Google Sheet…', button: btn,
+    ok: res => {
+      if (res && res.success) {
+        window.open(res.url, '_blank');
+        toast('Sheet created!', 'ok');
+      } else {
+        toast('Export failed: ' + (res && res.error || 'unknown'), 'err');
+      }
+    },
+    fail: err => toast('Export error: ' + err.message, 'err')
+  });
+}
+
+// The calendar as the Sheets and summary exports lay it out (75).
+function calendarExportParams() {
+  return {
     tripTitle: S.currentTrip.title,
     weeks: S.calWeeks.map(week => week.map(day => ({
       dd:       day.dd,
@@ -759,21 +823,10 @@ function exportCalendar() {
       hotel:    day.hotel ? { name: trackerLocationLabel(day.hotel), googlePlaceId: day.hotel.googlePlaceId || '', icon: trackerTypeMeta('hotel').icon } : null
     })))
   };
-  google.script.run
-    .withSuccessHandler(res => {
-      if (res && res.success) {
-        window.open(res.url, '_blank');
-        toast('Sheet created!', 'ok');
-      } else {
-        toast('Export failed: ' + (res && res.error || 'unknown'), 'err');
-      }
-    })
-    .withFailureHandler(err => toast('Export error: ' + err.message, 'err'))
-    .exportCalendarToSheet(params);
 }
 
 function exportTrackerKml() {
-  const withGPS = S.checkins.filter(hasGpsCoords);
+  const withGPS = trackerCheckins().filter(hasGpsCoords);
   if (!withGPS.length) { toast('No GPS check-ins to export', 'err'); return; }
 
   const _S = 'https://maps.google.com/mapfiles/kml/shapes/';
@@ -890,13 +943,20 @@ var _trackerRestoreInProgress = false;
 function repairTrackerPlaceIds() {
   if (_trackerRestoreInProgress) return;
   _trackerRestoreInProgress = true;
+  S._repairProgress = Progress.start('Repairing map links…');
   showModal('Repair map links', '<div id="placeIdRestoreStatus" style="font-size:13px;color:var(--muted)">Loading saved locations…</div>');
   google.script.run
-    .withFailureHandler(err => { _trackerRestoreInProgress = false; showModal('Repair failed', '<div style="font-size:13px;color:var(--danger)">' + esc(err.message || String(err)) + '</div>'); })
+    .withFailureHandler(_repairFailed)
     .withSuccessHandler(rows => {
       loadGoogleMaps(() => _searchMissingTrackerPlaceIds(rows || []));
     })
     .getCheckinsForGooglePlaceRepair();
+}
+
+function _repairFailed(err) {
+  _trackerRestoreInProgress = false;
+  Progress.end(S._repairProgress);
+  showModal('Repair failed', '<div style="font-size:13px;color:var(--danger)">' + esc((err && err.message) || String(err)) + '</div>');
 }
 
 function _searchMissingTrackerPlaceIds(rows) {
@@ -907,12 +967,13 @@ function _searchMissingTrackerPlaceIds(rows) {
   const status = document.getElementById('placeIdRestoreStatus');
   if (!rows.length) {
     _trackerRestoreInProgress = false;
+    Progress.end(S._repairProgress);
     showModal('Repair map links', 'There are no saved check-ins to repair.', true);
     return;
   }
   const showFinalReport = updatedCount => {
     google.script.run
-      .withFailureHandler(err => { _trackerRestoreInProgress = false; showModal('Repair failed', '<div style="font-size:13px;color:var(--danger)">' + esc(err.message || String(err)) + '</div>'); })
+      .withFailureHandler(_repairFailed)
       .withSuccessHandler(latestRows => _showTrackerPlaceRestoreReport(updatedCount, verified, skipped, latestRows || [], verifiedRows))
       .getCheckinsForGooglePlaceRepair();
   };
@@ -920,7 +981,7 @@ function _searchMissingTrackerPlaceIds(rows) {
     if (!updates.length) { showFinalReport(0); return; }
     if (status) status.textContent = 'Saving ' + updates.length + ' corrected location' + (updates.length === 1 ? '' : 's') + '…';
     google.script.run
-      .withFailureHandler(err => { _trackerRestoreInProgress = false; showModal('Repair failed', '<div style="font-size:13px;color:var(--danger)">' + esc(err.message || String(err)) + '</div>'); })
+      .withFailureHandler(_repairFailed)
       .withSuccessHandler(result => {
         updates.forEach(update => {
           const checkin = (S.checkins || []).find(c => c.id === update.checkinId);
@@ -938,6 +999,7 @@ function _searchMissingTrackerPlaceIds(rows) {
     if (index >= rows.length) { finish(); return; }
     const row = rows[index++];
     if (status) status.textContent = 'Searching ' + index + ' of ' + rows.length + ': ' + row.name;
+    Progress.step(index - 1, rows.length, 'Repairing map links: ' + index + ' of ' + rows.length + '…');
     const lat = Number(row.lat), lng = Number(row.lng);
     if (!row.name || !isFinite(lat) || !isFinite(lng)) {
       skipped.push({ row, reason: 'No saved name or coordinates', candidates: [] });
@@ -1055,9 +1117,15 @@ function _trackerPlaceNameAliasGroups() {
   ];
 }
 
+// "Local name (English name)" whenever a place's two names differ (64), for any
+// place saved with both; the list below covers places saved before that.
 function trackerLocationLabel(checkin) {
   const savedName = String(checkin && checkin.name || '').trim();
   const googleName = String(checkin && checkin.googlePlaceName || '').trim();
+  const localName = String(checkin && checkin.localName || '').trim();
+  if (localName && _trackerNormalizePlaceName(localName) !== _trackerNormalizePlaceName(googleName || savedName)) {
+    return localName + ' (' + (googleName || savedName) + ')';
+  }
   const saved = _trackerNormalizePlaceName(savedName), google = _trackerNormalizePlaceName(googleName);
   const localizedNames = [
     { local: 'Prachovské skály', english: 'Prachov Cliffs', names: ['prachovske skaly', 'prachov cliffs'] },
@@ -1082,6 +1150,7 @@ function _trackerDistanceMeters(lat1, lng1, lat2, lng2) {
 
 function _showTrackerPlaceRestoreReport(updatedCount, verifiedCount, skipped, latestRows, verifiedRows) {
   _trackerRestoreInProgress = false;
+  Progress.end(S._repairProgress);
   let html = '<div style="font-size:13px;margin-bottom:8px">Verified ' + verifiedCount + ' location' + (verifiedCount === 1 ? '' : 's') + '; corrected ' + updatedCount + ' Place ID' + (updatedCount === 1 ? '' : 's') + '; left ' + skipped.length + ' unmatched location' + (skipped.length === 1 ? '' : 's') + ' unchanged.</div>';
   const czechRows = latestRows.filter(row => /czech/i.test(row.country || ''));
   if (czechRows.length) {
@@ -1114,28 +1183,33 @@ function _showTrackerPlaceRestoreReport(updatedCount, verifiedCount, skipped, la
   showModal('Repair map links', html, true);
 }
 
-function _renderLeafletMap() {
-  const container = document.getElementById('tracker-map');
+// Draws the route map: the Tracker's own, or the same map in the summary (104).
+// t names the element and where the map, its pins and its line are kept in S.
+const TRACKER_MAP = { el: 'tracker-map', map: 'leafletMap', markers: 'leafletMarkers', line: '_routeLine' };
+function _renderLeafletMap(t) {
+  t = t || TRACKER_MAP;
+  const container = document.getElementById(t.el);
   if (!container) return;
-  const withGPS = trackerRouteOrder(S.checkins.filter(hasGpsCoords));
-  (S.leafletMarkers || []).forEach(m => m.setMap(null));
-  S.leafletMarkers = [];
-  if (S._routeLine) { S._routeLine.setMap(null); S._routeLine = null; }
-  if (!S.leafletMap) {
+  const withGPS = trackerRouteOrder(trackerCheckins().filter(hasGpsCoords));
+  (S[t.markers] || []).forEach(m => m.setMap(null));
+  S[t.markers] = [];
+  if (S[t.line]) { S[t.line].setMap(null); S[t.line] = null; }
+  if (S[t.map] && S[t.map].getDiv && S[t.map].getDiv() !== container) S[t.map] = null;
+  if (!S[t.map]) {
     container.innerHTML = '';
-    S.leafletMap = new google.maps.Map(container, {
+    S[t.map] = new google.maps.Map(container, {
       center: { lat: 30, lng: 20 }, zoom: 2,
       mapTypeControl: false, streetViewControl: false, fullscreenControl: false, gestureHandling: 'greedy'
     });
-    S.leafletMap.addListener('click', function() {
+    S[t.map].addListener('click', function() {
       if (S._trackerInfoWindow) S._trackerInfoWindow.close();
       S._trackerOpenCheckinId = null;
     });
   }
   if (withGPS.length > 1) {
-    S._routeLine = new google.maps.Polyline({
+    S[t.line] = new google.maps.Polyline({
       path: withGPS.map(c => ({ lat: parseFloat(c.lat), lng: parseFloat(c.lng) })),
-      strokeColor: '#1565C0', strokeOpacity: 0.55, strokeWeight: 2.5, map: S.leafletMap
+      strokeColor: '#1565C0', strokeOpacity: 0.55, strokeWeight: 2.5, map: S[t.map]
     });
   }
   S._trackerInfoWindow = new google.maps.InfoWindow({ maxWidth: 280 });
@@ -1145,7 +1219,7 @@ function _renderLeafletMap() {
     const col = typeMeta.color || '#9E9E9E';
     const marker = new google.maps.Marker({
       position: { lat: parseFloat(c.lat), lng: parseFloat(c.lng) },
-      map: S.leafletMap,
+      map: S[t.map],
       // Same pin as the Planner map: type icon on white, ringed in the type colour (G10.5), plus the visit number (69).
       icon: { path: google.maps.SymbolPath.CIRCLE, fillColor: '#ffffff', fillOpacity: 1, strokeColor: col, strokeWeight: 2, scale: 16 },
       label: { text: (typeMeta.icon || '📍') + number, color: '#222', fontSize: '12px', fontWeight: '700' },
@@ -1165,27 +1239,58 @@ function _renderLeafletMap() {
           '<div style="padding:0 14px 3px;font-size:11px;line-height:1.5;color:' + col + '">' + (typeMeta.icon || '') + ' ' + esc(typeMeta.label || c.type || '') + '</div>' +
           '<div style="padding:0 14px 9px;font-size:11px;color:#667085">' + fmtCheckinTime(c.timestamp) + '</div>' +
           '<div style="border-top:1px solid #E5E7EB;display:flex;align-items:center">' +
-            '<button onclick="S._trackerInfoWindow.close();editCheckinUI(\'' + c.id + '\')" style="flex:1;padding:8px 10px;background:none;border:0;cursor:pointer;font-size:12px;font-weight:600;color:#1565C0">✏ Edit</button>' +
+            '<button onclick="S._trackerInfoWindow.close();editCheckinUI(\'' + c.id + '\')" style="flex:1;padding:8px 10px;background:none;border:0;cursor:pointer;font-size:12px;font-weight:600;color:#1565C0">✏️ Edit</button>' +
             '<a href="' + esc(mapsUrl) + '" target="_blank" rel="noopener" style="flex:1;padding:8px 10px;border-left:1px solid #E5E7EB;text-align:center;font-size:12px;font-weight:600;color:#667085;text-decoration:none">🗺️ Google Maps</a>' +
           '</div>' +
           (isPhoneDevice() ? '<a href="waze://?ll=' + parseFloat(c.lat) + ',' + parseFloat(c.lng) + '&navigate=yes" style="display:block;padding:8px 14px;border-top:1px solid #E5E7EB;font-size:12px;font-weight:600;color:#00b4d8;text-decoration:none">Navigate with Waze</a>' : '') +
         '</div>'
       );
-      infoWindow.open(S.leafletMap, marker);
+      infoWindow.open(S[t.map], marker);
       if (photoUrl === undefined && c.name) _fetchTrackerMapPhoto(c);
     });
-    S.leafletMarkers.push(marker);
+    S[t.markers].push(marker);
   });
-  frameMap(S.leafletMap, withGPS.map(c => ({ lat: parseFloat(c.lat), lng: parseFloat(c.lng) })), _getTripCountryCenters());
+  frameMap(S[t.map], withGPS.map(c => ({ lat: parseFloat(c.lat), lng: parseFloat(c.lng) })), _getTripCountryCenters());
 }
 
 // A day's hotel (D6): the last hotel checked in that day; otherwise the previous
-// night's hotel carries over, except on a day the trip flies out.
-function trackerDayHotel(dayCheckins, previousNight) {
+// night's hotel carries over, except on a day the trip flies out. The user can
+// choose a different hotel checked in that day (pickId, D6.3).
+function trackerDayHotel(dayCheckins, previousNight, pickId) {
   const hotels = dayCheckins.filter(c => c.type === 'hotel');
+  if (pickId) { const picked = hotels.find(h => h.id === pickId); if (picked) return picked; }
   if (hotels.length) return hotels[hotels.length - 1];
   if (dayCheckins.some(c => c.type === 'flight-out')) return null;
   return previousNight || null;
+}
+
+// A "change" button when the day has more than one hotel check-in to choose from (D6.4).
+function _dayHotelChangeBtn(day) {
+  const hotels = day.cis.filter(c => c.type === 'hotel');
+  if (hotels.length < 2) return '';
+  return ' <button type="button" class="day-hotel-btn" onclick="event.stopPropagation();chooseDayHotel(\'' + day.ds + '\')" title="Choose this night\'s hotel">change</button>';
+}
+
+function chooseDayHotel(ds) {
+  const hotels = trackerCheckins().filter(c => c.type === 'hotel' && localDateStr(c.timestamp) === ds).sort(compareCheckinsByTime);
+  const current = (S.dayHotels || {})[ds] || '';
+  showModal('Hotel for ' + fmtDate(ds), '<p style="color:var(--muted);font-size:13px;margin-bottom:10px">Choose where you slept that night. The calendar, the route and the driving estimate use it.</p>' +
+    '<div style="display:grid;gap:8px">' +
+    '<button type="button" class="btn btn-outline day-hotel-choice" onclick="saveDayHotel(\'' + ds + '\',\'\')">' + (current ? '' : '✓ ') + 'Latest check-in of the day</button>' +
+    hotels.map(h => '<button type="button" class="btn btn-outline day-hotel-choice" data-id="' + esc(h.id) + '" onclick="saveDayHotel(\'' + ds + '\',\'' + esc(h.id) + '\')">' +
+      (current === h.id ? '✓ ' : '') + '🏨 ' + esc(trackerLocationLabel(h)) + ' <span style="color:var(--muted);font-size:12px">' + esc(fmtCheckinTime(h.timestamp).split(', ').pop()) + '</span></button>').join('') +
+    '</div><div class="btn-row" style="margin-top:12px"><button class="btn btn-outline" onclick="closeModal()">Cancel</button></div>', true);
+}
+
+function saveDayHotel(ds, checkinId) {
+  closeModal();
+  S.dayHotels = S.dayHotels || {};
+  if (checkinId) S.dayHotels[ds] = checkinId; else delete S.dayHotels[ds];
+  renderTrackerViews();
+  google.script.run
+    .withSuccessHandler(() => toast('Hotel for the night saved', 'ok'))
+    .withFailureHandler(err => toast('Error: ' + err.message, 'err'))
+    .saveDayHotel(S.currentTrip.id, ds, checkinId);
 }
 
 // One numbered pin per check-in, in first-visit order, even when the route
@@ -1215,7 +1320,7 @@ function trackerRouteOrder(checkins) {
     }
     daily.forEach(checkin => { if (checkin.type !== 'hotel') route.push(checkin); });
     // As in the calendar, the day's hotel is its last lodging, or carries over (D6).
-    lastNightLodging = trackerDayHotel(daily, lastNightLodging);
+    lastNightLodging = trackerDayHotel(daily, lastNightLodging, (S.dayHotels || {})[day]);
   });
   // Keep the final night's lodging as the trip's last route point if there is no
   // following day whose morning can consume it.

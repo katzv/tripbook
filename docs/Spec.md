@@ -34,14 +34,15 @@ These apply to every screen and every capability below.
 - **G1. Native feel:** App must work and feel like a native app on desktop, Android and iPhone.
 - **G2. Offline entry:** User can add expenses and check-ins while offline. App must sync them automatically once the device is back online, and show which entries are still waiting to sync.
 - **G3. Date ranges:** App must let the user pick every date range, wherever it appears, in a single calendar: tap the start date, then the end date.
-- **G4. Navigation:** User can go back to the previous page from every page. App must show a home button on every page except the trip list, which returns to the trip list.
+- **G4. Navigation:** User can go back to the previous page from every page. App must show a home button on every page except the trip list, which returns to the trip list. The phone's back button first closes any open dialog or picker, and changing screen never leaves one open over the new screen.
 - **G5. Save feedback:** App must show a short confirmation or a clear error after every save.
 - **G6. Shared data:** App must show everyone the same trips, and handle edits made at the same time by different people as set out in D7.
 - **G7. My location on maps:** User can tap a "my location" control on every map to centre and zoom the map on the current location, for easy navigation and finding nearby places. App must keep that control visible on any screen size.
 - **G8. Maps look and feel like Google Maps:** App must show every map with the colours, level of detail and place names of Google Maps. Moving around the map (panning, zooming, touch gestures) and looking up places on it must be as easy as in Google Maps. If a map fails to load, App must say so and offer a Retry button.
-- **G9. Touch targets:** App must make every button, link and control at least 44 × 44 pixels to touch.
+- **G9. Touch targets:** App must make every button, link and control at least 44 × 44 pixels to touch. Every button must stay visible and reachable on a 320-pixel-wide phone, and none may cover another or the last row of a list.
 - **G10. One consistent design:** App must use the same look and behaviour for the same kind of element everywhere: buttons, forms, date pickers, lists, calendars, maps, place menus, confirmations, messages and icons. The same action (add, edit, delete, confirm, cancel) must look and work the same way, with the same words, on every screen.
-- **G11. Progress for long operations:** any operation that can take more than about one second, such as the first load, generating the report or the trip summary, importing a trip or places, re-rating, exporting and backup or restore, must show a progress bar until it finishes. The bar says what is happening and shows how far along it is when that is known. It disappears when the operation succeeds or fails, and a failure then shows its error (G5). Quick operations show no bar, so nothing flickers.
+- **G11. Progress for long operations:** any operation that can take more than about one second, such as the first load, generating the report or the trip summary, importing a trip or places, re-rating, exporting and backup or restore, must show a progress bar until it finishes. The bar says what is happening and shows how far along it is when that is known. It disappears when the operation succeeds or fails, and a failure then shows its error (G5). Quick operations show no bar, so nothing flickers. The bar never covers the header's buttons, and one operation ending never clears another's bar.
+- **G12. Last updated:** App must show, in a small, quiet line at the foot of the home screen, the date and time the app itself was last updated, so the family can tell whether they have the latest version. It refers to the app, not to any trip's data.
 
 ## Definitions
 
@@ -49,7 +50,7 @@ These fix the meaning of terms used in the requirements. Requirements point to t
 
 - **D1. Dates and times:** every date and time is the local time where and when the entry was made. App must never shift it afterwards, even if the device later changes time zone. Times that older versions saved in world time are converted once to the local time of the trip's first country.
 - **D2. Exchange rate for a date:** the European Central Bank rate published for that date. For weekends, holidays and future dates, App must use the most recent earlier published rate. All converted figures are estimates, so they are not marked as such.
-- **D3. Conversion fee:** each trip has a conversion fee percentage, 1% by default, to cover card conversion charges. App must add it to the shekel value of every expense in a foreign currency. It never applies to expenses in shekels, or to shekel amounts typed by hand (26), which normally already include the fee.
+- **D3. Conversion fee:** each expense in a foreign currency has its own conversion fee percentage, to cover card conversion charges. User sets it in a very small field beside the exchange rate in the expense form, not in the trip's settings. A new expense starts with the last fee used on that trip, and the trip's first at 1%. App must add the fee to that expense's shekel value, and changing it never affects other expenses. It never applies to expenses in shekels, or to shekel amounts typed by hand (26), which normally already include the fee.
 - **D4. Report totals in dollars and euros:** each expense's shekel value, including the conversion fee, converted at the rate for the expense's own date (D2).
 - **D5. Trip days and nights:** trip days run from the start date to the end date, both included, so the flight-in and flight-out days count. Nights are trip days minus one, because the flight-out day has no hotel. Averages per day divide by trip days; the Lodging average is per night and divides by nights. Totals include every expense of the trip, including bookings made before it.
 - **D6. A day's hotel:** the hotel checked in latest that day, by check-in time. If there is none, the previous night's hotel continues, except on the day the trip flies out and after the last check-in. User can override a day's hotel with a different hotel checked in that day.
@@ -80,14 +81,14 @@ Times are measured on a mid-range phone over a mobile data connection. The numbe
 
 ### Trips
 
-5. User can create a trip with a title, one or more destination countries, a date range (G3) and a conversion fee percentage (D3), which is 1% unless changed.
+5. User can create a trip with a title, one or more destination countries, a date range (G3).
 6. App must suggest the trip's main currency from the first destination country. User can change it before saving. For an unknown country App must suggest nothing and ask the user to choose.
 7. App must suggest country names while the user types one.
 8. User can see all trips, each with its countries, currency, date range and number of days.
 9. User can reorder trips, by touch on a phone and with a mouse on a computer. App must keep that order on every device.
 10. App must undo a reorder that fails to save, and show an error.
 11. App must never reorder anything by accident, for example while the user is scrolling.
-12. User can edit a trip's title, countries, dates (G3), conversion fee (D3) and default area. App must show the change immediately, and recalculate shekel values when the fee changes. When the dates shrink, App must keep planned days that now fall outside the trip and flag them as outside it.
+12. User can edit a trip's title, countries, dates (G3) and default area. App must show the change immediately. When the dates shrink, App must keep planned days that now fall outside the trip and flag them as outside it.
 13. User can choose which area a trip opens in: Expenses, Tracker, Planner or Report.
 14. User can delete a trip after confirming. App must delete all of its expenses, check-ins, notes and plan with it.
 
@@ -106,7 +107,7 @@ Times are measured on a mid-range phone over a mobile data connection. The numbe
 
 23. User can add an expense with a date, description, category, amount and currency. App must start a new expense with the category of the last expense added to that trip on that device, with the amount ready to type as soon as the form opens.
 24. App must show an estimate in shekels while the amount is typed, without waiting.
-25. App must save the shekel value using the exchange rate for the expense's date (D2), plus the trip's conversion fee for foreign currencies (D3).
+25. App must save the shekel value using the exchange rate for the expense's date (D2), plus the expense's conversion fee for foreign currencies (D3).
 26. User can type the shekel amount by hand, for example from a card statement. App must then use that value instead of any rate.
 27. App must show where the rate came from: live, cached, today's estimate, manual, same currency, or unavailable.
 28. App must use the last published rate it has stored when the rate service can't be reached, even if that rate is several days old, but never a rate published after the expense's date. It must also look up the rate for expenses added offline (G2) once back online.
@@ -148,7 +149,7 @@ Times are measured on a mid-range phone over a mobile data connection. The numbe
 58. App must open that map at the check-in's current location, or else the trip country, or else a world view.
 59. On that map, the "my location" control (G7) must also move the location pin to the current location.
 60. User can tap a check-in to edit it, or delete it after confirming.
-61. App must keep a half-filled check-in form when the user leaves the screen and comes back.
+61. App must keep a half-filled check-in form when the user leaves the screen and comes back, or taps + again.
 62. User can repair saved check-ins whose place link no longer works. App must replace a link only with a close, name-matching place, and report what it changed.
 
 ### Tracker: reviewing check-ins
@@ -259,19 +260,12 @@ Detailed design is out of scope here. These are the decisions that limit what th
 
 ## Further Notes
 
-- **New requirements the app doesn't meet yet:**
-  - G2 (offline entry) is new. A Google Apps Script web app can't load without a connection, so this likely needs a change to the platform decision, or an installable front end that stores entries locally until it can reach the app.
-  - G3: only the trip dates use the single calendar today. Lodging dates of stay and the Tracker and Planner calendar filters use two separate date fields.
-  - P1 to P4 haven't been measured yet. P4 is the likeliest to fail: the current loading screen is designed for waits of up to 15 seconds, and each server call takes about 1 to 2 seconds.
-  - D3 (conversion fee) and the hotel override in D6 are new.
-  - Reordering a day's items (90) uses desktop drag-and-drop, which usually doesn't work by touch, so it is probably broken on phones. Not yet tested on a phone.
-  - Local and English names (64) work today only for 7 Czech places listed in the code.
-  - The trip summary (101 to 107), backup and restore (108, 109), the home button (G4) and the expense form's starting category (23) are new.
-  - The driving estimate (105) asks Google for one route per leg, which counts towards Google's quotas and billing. Each leg's result should be kept, so it is only asked for once.
-  - G4: the back button currently follows fixed rules rather than returning to the previous page, and there is no separate home control.
-  - G10 is new. Places that don't meet it yet:
-    - Deleting an expense, check-in or trip asks in a centred dialog with Cancel and Delete, but removing a Bank place asks in a small pop-up beside the place with Cancel and Remove.
-    - The buttons in that pop-up and in the duplicate-place warning are smaller than all other buttons, which also breaks G9.
-    - The Planner calendar can switch between a grid and a list, but the Tracker calendar has only a grid.
+- **Build status:** every requirement is now built and has automated tests (see AcceptanceCriteria.md, section C). What to keep in mind:
+  - G2 (offline entry) works once the app has loaded: entries made after the connection drops wait on the device and sync by themselves. Opening the app with no connection at all is still impossible, because a Google Apps Script web app needs the network to load.
+  - P1 to P4 are timing targets. The tests check that switching screens makes no server call and that a saved entry shows at once, but the timings themselves are still to be measured on both phones. P4 (first load) is the likeliest to miss its target.
+  - The driving estimate (105) asks Google for one route per leg, which counts towards Google's quotas and billing. Each leg's result is kept, so it is only asked for once. It needs the Directions API switched on for the app's Google Maps key.
+  - The summary export (107) puts in a picture of the map, which needs the Maps Static API switched on for the same key.
+  - Local and English names (64) now come from Google for any place that has a Google link. Places without one show only the name typed.
+  - Reordering a day's items (90) now works by touch as well as by mouse, but hasn't been tried on a real phone yet.
 - Breakfast included (requirement 35), free-cancellation deadlines (requirement 36) and anchoring each day's map route to the previous night's lodging (requirement 70) have shipped but aren't in Requirements.md yet.
 - Requirements.md is out of date in places: it says day notes exist only in the Tracker, though the Planner has them too (89), and it still describes the old header buttons instead of the fixed Expenses, Plan and Track buttons. It lists Bug 8 to Bug 14 out of number order and names the Planner tabs inconsistently ("Bank, Calendar, Map" and "Places / Calendar"). Worth tidying when it is next edited.

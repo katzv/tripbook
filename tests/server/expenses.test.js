@@ -53,7 +53,7 @@ test('28.1 rate.outage.usesLastPublished: an expense with no date (today) also g
   assert.equal(s.getExchangeRate('EUR', 'ILS', '').rate, 3.95);
 });
 
-test('28.1 rate.outage.keepsNewest: looking up an old date later does not replace the newer stored rate', () => {
+test('28.5 rate.outage.keepsNewest: looking up an old date later does not replace the newer stored rate', () => {
   const s = createServer();
   s.getExchangeRate('EUR', 'ILS', '2025-03-11');
   s.getExchangeRate('EUR', 'ILS', '2025-01-15');
@@ -62,7 +62,7 @@ test('28.1 rate.outage.keepsNewest: looking up an old date later does not replac
   assert.deepEqual([r.rate, r.date], [4.0, '2025-03-11']);
 });
 
-test('28.1 rate.outage.noLaterRate: a rate published after the expense date is never used for it', () => {
+test('28.4 rate.outage.noLaterRate: a rate published after the expense date is never used for it', () => {
   const s = createServer();
   s.getExchangeRate('EUR', 'ILS', '2025-03-11');
   s.fetch.outage = true;
@@ -143,7 +143,7 @@ test('42.2 expense.delete: delete works when the trip is not given', () => {
 
 // ---- Simultaneous edits (D7) ----
 
-test('D7.1 concurrency.lastSaveWins: two edits of one expense → the later one is kept', () => {
+test('G6.2/D7.1 concurrency.lastSaveWins: two edits of one expense → the later one is kept', () => {
   const s = createServer();
   const id = standardTrip(s);
   const eid = s.addExpense(expense(id)).id;
@@ -152,14 +152,41 @@ test('D7.1 concurrency.lastSaveWins: two edits of one expense → the later one 
   assert.equal(s.getExpenses(id)[0].expense, 'From B');
 });
 
-test('D7.1 concurrency.loserNotified: the earlier editor is told their change was replaced', NEW, () => {
+test('D7.1 concurrency.loserNotified: A saves first, B saves last from the version B opened → B kept, A is told', () => {
   const s = createServer();
   const id = standardTrip(s);
-  const eid = s.addExpense(expense(id)).id;
-  const seen = s.getExpenses(id)[0];
-  s.updateExpense(expense(id, { id: eid, expense: 'From B' }));
-  const res = s.updateExpense(expense(id, { id: eid, expense: 'From A', basedOn: seen.updatedAt || seen.createdAt }));
-  assert.ok(res.conflict, 'expected a conflict notice for the stale edit');
+  const eid = s.addExpense(expense(id, { by: 'devA' })).id;
+  const opened = s.getExpenses(id)[0];                      // both A and B open this version
+  s.updateExpense(expense(id, { id: eid, expense: 'From A', by: 'devA', basedOn: opened.rev }));
+  const res = s.updateExpense(expense(id, { id: eid, expense: 'From B', by: 'devB', basedOn: opened.rev }));
+  assert.equal(s.getExpenses(id)[0].expense, 'From B');
+  assert.equal(res.conflict, true, 'B is told it replaced a newer change');
+  const notices = s.takeNotices('devA');
+  assert.deepEqual(notices.map(n => [n.kind, n.reason, n.name]), [['expense', 'replaced', 'From A']]);
+  assert.deepEqual(s.takeNotices('devA'), [], 'a notice is shown once');
+  assert.deepEqual(s.takeNotices('devB'), []);
+});
+
+test('D7.1 concurrency.noConflictWhenCurrent: editing the latest version raises no conflict and no notice', () => {
+  const s = createServer();
+  const id = standardTrip(s);
+  const eid = s.addExpense(expense(id, { by: 'devA' })).id;
+  const v = s.getExpenses(id)[0];
+  const res = s.updateExpense(expense(id, { id: eid, expense: 'Edit', by: 'devB', basedOn: v.rev }));
+  assert.ok(res.success && !res.conflict);
+  assert.deepEqual(s.takeNotices('devA'), []);
+});
+
+test('D7.1 concurrency.checkinLoserNotified: the same rule holds for check-ins', () => {
+  const s = createServer();
+  const id = standardTrip(s);
+  const base = { tripId: id, timestamp: '2025-03-10T10:00', name: 'Belvedere', type: 'attraction', by: 'devA' };
+  const cid = s.saveCheckin(base).id;
+  const opened = s.loadCheckins(id)[0];
+  s.updateCheckin(Object.assign({}, base, { id: cid, name: 'From A', basedOn: opened.rev }));
+  const res = s.updateCheckin(Object.assign({}, base, { id: cid, name: 'From B', by: 'devB', basedOn: opened.rev }));
+  assert.equal(res.conflict, true);
+  assert.deepEqual(s.takeNotices('devA').map(n => [n.kind, n.name]), [['checkin', 'From A']]);
 });
 
 test('D7.2 concurrency.deleteBeatsEdit: an edit after a delete does not bring the expense back, and fails', () => {
@@ -235,7 +262,7 @@ test('33.1 category.custom.add: adding an existing name again does not duplicate
   assert.equal(s.getExpenseTypes().filter(t => t === 'Spa').length, 1);
 });
 
-test('33.2 category.custom.removeMovesToOther: removing "Spa" moves its 3 expenses to Other', NEW, () => {
+test('33.2 category.custom.removeMovesToOther: removing "Spa" moves its 3 expenses to Other', () => {
   const s = createServer();
   const id = standardTrip(s);
   s.addExpenseType('Spa');
@@ -263,7 +290,7 @@ test('15.1 import.file: a valid file creates the trip with its expenses', () => 
   assert.equal(s.getExpenses(t.id).length, 3);
 });
 
-test('15.2 import.duplicateTitleSuffix: importing an existing title twice gives "(2)" then "(3)"', NEW, () => {
+test('15.2 import.duplicateTitleSuffix: importing an existing title twice gives "(2)" then "(3)"', () => {
   const s = createServer();
   s.importFromJson(importData()); s.importFromJson(importData()); s.importFromJson(importData());
   assert.deepEqual(s.getTrips().map(t => t.title).sort(), ['Austria 2025', 'Austria 2025 (2)', 'Austria 2025 (3)']);
@@ -290,16 +317,16 @@ test('18.1 import.unknownCategoryOther: category "Spa" imports as Other', () => 
   assert.equal(s.getExpenses(s.getTrips()[0].id)[0].type, 'Other');
 });
 
-test('18.1 import.customCategoryKept: a custom category the user added is kept, not turned into Other', () => {
+test('18.2 import.customCategoryKept: a custom category the user added is kept, not turned into Other', () => {
   const s = createServer();
   s.addExpenseType('Spa');
   s.importFromJson(importData({ expenses: [{ date: '2025-03-10', amount: 10, currency: 'ILS', type: 'Spa' }] }));
   assert.equal(s.getExpenses(s.getTrips()[0].id)[0].type, 'Spa');
 });
 
-test('19.1 import.rate.perExpenseDate: 100 EUR on 2025-03-10 uses 3.95', () => {
+test('19.1 import.rate.perExpenseDate: 100 EUR on 2025-03-10 uses 3.95 (no fee)', () => {
   const s = createServer();
-  s.importFromJson(importData());
+  s.importFromJson(importData({ fee: 0 }));
   const e = s.getExpenses(s.getTrips()[0].id).find(x => x.date === '2025-03-10');
   assert.deepEqual([e.rate, e.amountILS], [3.95, 395]);
 });
@@ -318,7 +345,7 @@ test('19.1/D2.2 import.rate.weekend: an expense on Sun 2025-03-09 uses Friday\'s
   assert.deepEqual([e.rate, e.rateDate], [3.9, '2025-03-07']);
 });
 
-test('D3.1 fee.addedToForeign (import): 100 EUR on 2025-03-10 with a 1% fee → 398.95 ILS', NEW, () => {
+test('D3.1 fee.addedToForeign (import): 100 EUR on 2025-03-10 with a 1% fee → 398.95 ILS', () => {
   const s = createServer();
   s.importFromJson(importData({ fee: 1 }));
   const e = s.getExpenses(s.getTrips()[0].id).find(x => x.date === '2025-03-10');
@@ -361,7 +388,8 @@ test('22.1 rerate.updatesForeign: each foreign expense gets its own date\'s rate
   s.addExpense(expense(id, { date: '2025-03-11', amountILS: 1, rate: 0 }));
   const r = s.rerateImportedExpenses(id);
   assert.equal(r.updated, 2);
-  assert.deepEqual(s.getExpenses(id).map(e => e.amountILS), [395, 400]);
+  // 3.95 and 4.00, plus the standard trip's 1% fee (D3).
+  assert.deepEqual(s.getExpenses(id).map(e => e.amountILS), [398.95, 404]);
 });
 
 test('22.2 rerate.skipsIls: shekel expenses are never changed', () => {
@@ -389,7 +417,7 @@ test('22.3 rerate.unavailableLeftAlone: with no rate available, the expense is u
   assert.equal(s.getExpenses(id)[0].amountILS, 398.95);
 });
 
-test('22.1/D3 rerate.appliesFee: re-rating adds the trip\'s 1% fee (100 EUR on 03-10 → 398.95)', NEW, () => {
+test('22.1/D3 rerate.appliesFee: re-rating adds the trip\'s 1% fee (100 EUR on 03-10 → 398.95)', () => {
   const s = createServer();
   const id = standardTrip(s);
   s.addExpense(expense(id, { amountILS: 1 }));
@@ -444,7 +472,7 @@ test('49.1 report.table.totalsMatch: USD and EUR category rows add up to the tot
   assert.equal(round(r.categories.reduce((a, c) => a + c.totalEUR, 0)), r.totalEUR, 'EUR');
 });
 
-test('48.2 report.lodging.perNight: 1,200 ILS of lodging on the standard trip → 200 ILS per night', NEW, () => {
+test('48.2 report.lodging.perNight: 1,200 ILS of lodging on the standard trip → 200 ILS per night', () => {
   const s = createServer();
   const id = standardTrip(s);
   s.addExpense(expense(id, { type: 'Lodging', amountILS: 1200 }));

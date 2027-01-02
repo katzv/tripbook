@@ -148,6 +148,7 @@ function loadPlan() {
       S.planDrives      = (plan && plan.drives)      || {};
       S.planActivities  = (plan && plan.activities)  || {};
       S.planOrder       = (plan && plan.orders)      || {};
+      S._planTrip       = S.currentTrip && S.currentTrip.id;
       // Attach photo to newly created place (matched by name)
       if (S._planPendingPhotoAssign) {
         const pa = S._planPendingPhotoAssign; S._planPendingPhotoAssign = null;
@@ -332,8 +333,8 @@ function renderPlanSelectBar() {
   bar.innerHTML =
     '<span style="font-size:12px;font-weight:700;color:var(--text)">' + n + ' selected</span>' +
     '<div style="display:flex;gap:8px">' +
-    '<button class="btn btn-outline btn-sm" style="padding:5px 12px;min-height:30px;font-size:12px" onclick="cancelPlanSelectMode()">Cancel</button>' +
-    '<button class="btn btn-primary btn-sm" style="padding:5px 12px;min-height:30px;font-size:12px"' + (n ? '' : ' disabled') + ' onclick="openDayPickerForPlaces()">📅 Assign to Day</button>' +
+    '<button class="btn btn-outline btn-sm" style="padding:5px 12px;min-height:44px;font-size:12px" onclick="cancelPlanSelectMode()">Cancel</button>' +
+    '<button class="btn btn-primary btn-sm" style="padding:5px 12px;min-height:44px;font-size:12px"' + (n ? '' : ' disabled') + ' onclick="openDayPickerForPlaces()">📅 Assign to Day</button>' +
     '</div>';
 }
 
@@ -586,7 +587,7 @@ function showPinMenu(placeId, cx, cy) {
       (restA ? ' <span style="opacity:.7">+' + restA + ' more</span>' : '') + '</div>'
     : '<div style="font-size:11px;color:var(--muted);padding:0 14px 8px">Not assigned to any day yet</div>';
   const descHtml = p.description
-    ? '<div style="font-size:11px;color:#374151;padding:0 14px 6px;line-height:1.5;word-break:break-word;max-height:56px;overflow:hidden">' +
+    ? '<div dir="auto" style="font-size:11px;color:#374151;padding:0 14px 6px;line-height:1.5;word-break:break-word;max-height:56px;overflow:hidden">' +
       _linkifyDesc(p.description.length > 100 ? p.description.substring(0, 100) + '…' : p.description) + '</div>'
     : '';
   const _hasCoords = hasGpsCoords(p);
@@ -619,7 +620,7 @@ function showPinMenu(placeId, cx, cy) {
     '<button onclick="_hideContextMenu();openDayPickerForPlace(\'' + pid + '\')" style="' + bs + ';color:var(--text)">📅 Assign</button>' +
     '<button onclick="_hideContextMenu();editPlanPlace(\'' + pid + '\')" style="' + bs + ';color:var(--text)">✏️ Edit</button>' +
     '<button id="pinMarkBtn" onclick="togglePlanPlaceMark(\'' + pid + '\')" style="' + bs + ';color:' + (p.marked ? '#FFE0B0' : 'var(--text)') + '">' + (p.marked ? '⭐ Marked' : '☆ Mark') + '</button>' +
-    '<button onclick="ctxMenuDelete(\'' + pid + '\',event)" style="' + bs + ';color:#EF4444">✕ Del</button>' +
+    '<button onclick="ctxMenuDelete(\'' + pid + '\',event)" style="' + bs + ';color:#EF4444">🗑 Delete</button>' +
     '</div>' +
     (_hasCoords ? '<button onclick="_hideContextMenu();locatePlaceOnMap(\'' + pid + '\')" style="display:block;width:100%;text-align:left;background:none;border:none;cursor:pointer;padding:7px 14px;font-size:12px;color:var(--primary);font-weight:600;border-top:1px solid var(--border)">📍 Locate on Map</button>' : '') +
     '<a href="' + esc(gmUrl) + '" target="_blank" rel="noopener" style="display:block;padding:7px 14px;font-size:12px;color:var(--muted);text-decoration:none;border-top:1px solid var(--border)">🗺️ View on Google Maps</a>' +
@@ -770,34 +771,12 @@ function ctxMenuDelete(id, evt) {
   confirmDeletePlanPlace(id);
 }
 
+// Removing a place from the bank uses the same Delete dialog as every other delete (G10.1).
 function confirmDeletePlanPlace(id) {
   const p = S.planBank.find(x => x.id === id);
   if (!p) return;
   _dismissDeleteConfirm();
-  const div = document.createElement('div');
-  div.id = 'planDeleteConfirm';
-  const anchor = S._lastClickXY || { x: window.innerWidth / 2, y: window.innerHeight / 2 };
-  const vw = window.innerWidth, vh = window.innerHeight;
-  let left = anchor.x - 125, top = anchor.y + 10;
-  left = Math.max(8, Math.min(left, vw - 258));
-  top  = Math.min(top, vh - 120);
-  div.style.left = left + 'px';
-  div.style.top  = top  + 'px';
-  div.innerHTML =
-    '<div style="font-size:13px;font-weight:700;margin-bottom:5px">Remove from Bank?</div>' +
-    '<div style="font-size:12px;color:var(--muted);margin-bottom:11px">&#8220;' + esc(p.name) + '&#8221; and its day assignments will be deleted.</div>' +
-    '<div style="display:flex;gap:8px;justify-content:flex-end">' +
-    '<button class="btn btn-outline btn-sm" onclick="_dismissDeleteConfirm()" style="padding:5px 12px;min-height:28px;font-size:12px">Cancel</button>' +
-    '<button class="btn btn-danger btn-sm" onclick="_dismissDeleteConfirm();doDeletePlanPlace(\'' + id + '\')" style="padding:5px 12px;min-height:28px;font-size:12px">Remove</button>' +
-    '</div>';
-  document.body.appendChild(div);
-  setTimeout(() => {
-    if (_deleteConfirmOutsideHandler) document.removeEventListener('click', _deleteConfirmOutsideHandler);
-    _deleteConfirmOutsideHandler = function(e) {
-      if (!div.contains(e.target)) _dismissDeleteConfirm();
-    };
-    document.addEventListener('click', _deleteConfirmOutsideHandler);
-  }, 80);
+  confirmDelete('Delete place?', '"' + p.name + '" and its day assignments will be deleted from the plan.', () => doDeletePlanPlace(id));
 }
 
 function _dismissDeleteConfirm() {
@@ -810,7 +789,6 @@ function _dismissDeleteConfirm() {
 }
 
 function doDeletePlanPlace(id) {
-  closeModal();
   // The actual server delete fires FIRST and unconditionally — previously this was
   // the last statement in the function, after several rendering calls; if any of
   // those threw a client-side JS exception, the RPC below would never run at all
@@ -946,16 +924,53 @@ function _calDragLeave(e) {
 function _calDrop(e, date, type, id) {
   e.preventDefault();
   e.currentTarget.style.borderTop = '';
-  if (_calDnD.date !== date || (_calDnD.type === type && _calDnD.id === id)) return;
+  if (_calDnD.date !== date) return;
+  _movePlanItem(date, _calDnD, { type, id });
+}
+
+// Moves one of a day's items to where another one is, then saves the order (90).
+function _movePlanItem(date, src, tgt) {
+  if (src.type === tgt.type && src.id === tgt.id) return;
   const order = _getDayOrder(date);
-  const srcIdx = order.findIndex(o => o.type === _calDnD.type && o.id === _calDnD.id);
-  const tgtIdx = order.findIndex(o => o.type === type && o.id === id);
+  const srcIdx = order.findIndex(o => o.type === src.type && o.id === src.id);
+  const tgtIdx = order.findIndex(o => o.type === tgt.type && o.id === tgt.id);
   if (srcIdx === -1 || tgtIdx === -1) return;
   const [moved] = order.splice(srcIdx, 1);
   order.splice(tgtIdx, 0, moved);
   _setDayOrder(date, order);
   buildPlannerCalendar();
   _saveDayOrderAsync(date);
+}
+
+// Reordering by touch (90.2): phones don't send drag events, so the handle follows
+// the finger and the item is dropped on the item under it, within the same day.
+var _planTouch = null;
+function _planTouchStart(e) {
+  const row = e.currentTarget.closest('[data-plan-item]');
+  if (!row) return;
+  e.stopPropagation();
+  _planTouch = { row, day: row.dataset.day, type: row.dataset.type, id: row.dataset.id, over: null };
+  row.classList.add('plan-dragging');
+}
+function _planTouchMove(e) {
+  if (!_planTouch) return;
+  e.preventDefault();
+  const t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]);
+  if (!t) return;
+  const under = document.elementFromPoint(t.clientX, t.clientY);
+  const over = under && under.closest ? under.closest('[data-plan-item]') : null;
+  if (_planTouch.over && _planTouch.over !== over) _planTouch.over.classList.remove('plan-drop-target');
+  _planTouch.over = over && over !== _planTouch.row && over.dataset.day === _planTouch.day ? over : null;
+  if (_planTouch.over) _planTouch.over.classList.add('plan-drop-target');
+}
+function _planTouchEnd(e, cancelled) {
+  const d = _planTouch;
+  _planTouch = null;
+  if (!d) return;
+  d.row.classList.remove('plan-dragging');
+  if (d.over) d.over.classList.remove('plan-drop-target');
+  if (cancelled || !d.over) return;
+  _movePlanItem(d.day, { type: d.type, id: d.id }, { type: d.over.dataset.type, id: d.over.dataset.id });
 }
 
 function _calDragEnd(e) {
@@ -1000,7 +1015,7 @@ function buildPlannerCalendar() {
       const nonHotels = places.filter(p => p.type !== 'hotel');
       const dd = String(cur.getUTCDate()).padStart(2, '0');
       const mm = String(cur.getUTCMonth() + 1).padStart(2, '0');
-      week.push({ ds, dd, mm, inRange: ds >= fFrom && ds <= fTo, hotels, nonHotels });
+      week.push({ ds, dd, mm, inRange: ds >= fFrom && ds <= fTo, outside: _planDayOutside(ds), hotels, nonHotels });
       cur.setUTCDate(cur.getUTCDate() + 1);
     }
     weeks.push(week);
@@ -1016,7 +1031,7 @@ function buildPlannerCalendar() {
 
       const _dm  = {}; (S.planDrives[day.ds]     || []).forEach(d => { _dm[d.id]  = d; });
       const _amG = {}; (S.planActivities[day.ds] || []).forEach(a => { _amG[a.id] = a; });
-      const _gDnd = (type, id) => 'draggable="true" ondragstart="_calDragStart(event,\'' + day.ds + '\',\'' + type + '\',\'' + id + '\')" ondragover="_calDragOver(event,\'' + day.ds + '\',\'' + type + '\',\'' + id + '\')" ondragleave="_calDragLeave(event)" ondrop="_calDrop(event,\'' + day.ds + '\',\'' + type + '\',\'' + id + '\')" ondragend="_calDragEnd(event)"';
+      const _gDnd = (type, id) => 'data-plan-item="1" data-day="' + day.ds + '" data-type="' + type + '" data-id="' + id + '" draggable="true" ondragstart="_calDragStart(event,\'' + day.ds + '\',\'' + type + '\',\'' + id + '\')" ondragover="_calDragOver(event,\'' + day.ds + '\',\'' + type + '\',\'' + id + '\')" ondragleave="_calDragLeave(event)" ondrop="_calDrop(event,\'' + day.ds + '\',\'' + type + '\',\'' + id + '\')" ondragend="_calDragEnd(event)"';
       const itemPills = day.inRange ? _getDayOrder(day.ds).map(item => {
         if (item.type === 'place') {
           const p = byId[item.id]; if (!p || p.type === 'hotel') return '';
@@ -1063,7 +1078,7 @@ function buildPlannerCalendar() {
       const noteText = (S.planNotes && S.planNotes[day.ds]) || '';
       const hdrCls   = day.inRange ? ' cal7-hdr-edit' : '';
       const hdrClick = day.inRange ? ' onclick="event.stopPropagation();editPlanDayNote(\'' + day.ds + '\')"' : '';
-      const noteSpan = (noteText && day.inRange) ? ' <span class="cal7-hdr-desc">' + esc(noteText) + '</span>' : '';
+      const noteSpan = ((noteText && day.inRange) ? ' <span class="cal7-hdr-desc" dir="auto">' + esc(noteText) + '</span>' : '') + (day.inRange && day.outside ? PLAN_OUTSIDE_BADGE : '');
       const isFocused  = day.inRange && S.planCalFocusDay === day.ds;
       const cellClick  = day.inRange ? ' onclick="_togglePlanDayFocus(\'' + day.ds + '\',event)"' : '';
       const focusStyle = isFocused ? ';outline:2px solid var(--primary);outline-offset:-2px;background:#EFF6FF' : '';
@@ -1076,23 +1091,12 @@ function buildPlannerCalendar() {
     return '<tr>' + tds + '</tr>';
   }).join('');
 
-  const fv = S.planCalFilterFrom || '';
-  const tv = S.planCalFilterTo   || '';
-  const hasFilter = fv || tv;
   const isListView = S.planCalView === 'list';
-  const _tvBtn = (on) => 'padding:5px 10px;min-height:32px;font-size:13px;font-weight:700;border-radius:7px;cursor:pointer;border:1.5px solid var(--primary);background:' + (on ? 'var(--primary);color:#fff' : '#fff;color:var(--primary)');
-  let filterBar = '<div style="display:flex;gap:6px;align-items:center;margin-bottom:10px;flex-wrap:wrap">' +
-    '<span style="font-size:11px;font-weight:700;color:var(--muted);white-space:nowrap">From</span>' +
-    '<input type="date" class="fc" style="width:132px;padding:5px 8px;font-size:12px;min-height:32px" value="' + fv + '" onblur="S.planCalFilterFrom=this.value||null;buildPlannerCalendar()">' +
-    '<span style="font-size:11px;font-weight:700;color:var(--muted);white-space:nowrap">To</span>' +
-    '<input type="date" class="fc" style="width:132px;padding:5px 8px;font-size:12px;min-height:32px" value="' + tv + '" onblur="S.planCalFilterTo=this.value||null;buildPlannerCalendar()">';
-  if (hasFilter) {
-    filterBar += '<button class="btn btn-outline btn-sm" style="padding:5px 10px;min-height:32px;font-size:11px;white-space:nowrap" onclick="S.planCalFilterFrom=null;S.planCalFilterTo=null;buildPlannerCalendar()">&#10005; Clear</button>';
-  }
-  filterBar += '<div style="display:flex;gap:3px;margin-left:auto">' +
-    '<button style="' + _tvBtn(!isListView) + '" onclick="S.planCalView=\'grid\';buildPlannerCalendar()" title="Grid view">⊞</button>' +
-    '<button style="' + _tvBtn(isListView)  + '" onclick="S.planCalView=\'list\';buildPlannerCalendar()" title="List view">≡</button>' +
-    '</div></div>';
+  const filterBar = calFilterBar({
+    ctx: 'planCal', from: fFrom, to: fTo, isList: isListView,
+    clearJs: 'S.planCalFilterFrom=null;S.planCalFilterTo=null;buildPlannerCalendar()',
+    gridJs: "S.planCalView='grid';buildPlannerCalendar()", listJs: "S.planCalView='list';buildPlannerCalendar()"
+  });
 
   if (isListView) {
     const DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -1101,11 +1105,11 @@ function buildPlannerCalendar() {
       const dow    = DOW[new Date(day.ds + 'T12:00:00Z').getUTCDay()];
       const note   = (S.planNotes && S.planNotes[day.ds]) || '';
       const isFoc  = S.planCalFocusDay === day.ds;
-      const noteSpan2 = note ? ' <span style="font-weight:400;font-style:italic;opacity:.8;font-size:12px">' + esc(note) + '</span>' : '';
+      const noteSpan2 = (note ? ' <span class="cal7-hdr-desc" dir="auto" style="font-weight:400;font-style:italic;opacity:.8;font-size:12px">' + esc(note) + '</span>' : '') + (day.outside ? PLAN_OUTSIDE_BADGE : '');
       const _dmL = {}; (S.planDrives[day.ds]     || []).forEach(d => { _dmL[d.id]  = d; });
       const _amL = {}; (S.planActivities[day.ds] || []).forEach(a => { _amL[a.id] = a; });
-      const _dndAttr = (ds, type, id) => 'draggable="true" ondragstart="_calDragStart(event,\'' + ds + '\',\'' + type + '\',\'' + id + '\')" ondragover="_calDragOver(event,\'' + ds + '\',\'' + type + '\',\'' + id + '\')" ondragleave="_calDragLeave(event)" ondrop="_calDrop(event,\'' + ds + '\',\'' + type + '\',\'' + id + '\')" ondragend="_calDragEnd(event)"';
-      const _handle = '<span style="cursor:grab;color:var(--muted);font-size:15px;flex-shrink:0;user-select:none;padding:0 2px">⠿</span>';
+      const _dndAttr = (ds, type, id) => 'data-plan-item="1" data-day="' + ds + '" data-type="' + type + '" data-id="' + id + '" draggable="true" ondragstart="_calDragStart(event,\'' + ds + '\',\'' + type + '\',\'' + id + '\')" ondragover="_calDragOver(event,\'' + ds + '\',\'' + type + '\',\'' + id + '\')" ondragleave="_calDragLeave(event)" ondrop="_calDrop(event,\'' + ds + '\',\'' + type + '\',\'' + id + '\')" ondragend="_calDragEnd(event)"';
+      const _handle = '<span class="plan-drag-handle" aria-label="Drag to reorder" ontouchstart="_planTouchStart(event)" ontouchmove="_planTouchMove(event)" ontouchend="_planTouchEnd(event)" ontouchcancel="_planTouchEnd(event,true)">⠿</span>';
       let rows = '';
       _getDayOrder(day.ds).forEach(item => {
         if (item.type === 'place') {
@@ -1403,16 +1407,35 @@ function removePlaceFromDayUI(dateStr, placeId) {
 // Resolves a usable {first, last} day range for the assign-by-day calendars, falling
 // back to the assigned-day range when the trip has no start/end date set (mirrors
 // buildPlannerCalendar's own fallback). Returns null if nothing usable exists.
+// The calendar covers the trip's dates plus any day that still has plans, so a
+// plan kept after the trip's dates change stays visible (12.3).
 function _planDateRange() {
-  const allAssigned = Object.keys(S.planAssignments).filter(d => S.planAssignments[d] && S.planAssignments[d].length);
+  const planned = _plannedDays();
   let first = S.currentTrip.startDate || null;
   let last  = S.currentTrip.endDate   || null;
-  if (!first && allAssigned.length) first = allAssigned.sort()[0];
-  if (!last  && allAssigned.length) last  = allAssigned.sort()[allAssigned.length - 1];
+  if (planned.length) {
+    if (!first || planned[0] < first) first = planned[0];
+    if (!last || planned[planned.length - 1] > last) last = planned[planned.length - 1];
+  }
   if (!first) return null;
   if (!last) last = first;
   return { first, last };
 }
+
+function _plannedDays() {
+  const days = new Set();
+  [S.planAssignments, S.planDrives, S.planActivities, S.planNotes].forEach(m => {
+    Object.keys(m || {}).forEach(d => { const v = m[d]; if (v && (typeof v === 'string' || v.length)) days.add(d); });
+  });
+  return [...days].sort();
+}
+
+// A planned day before the trip starts or after it ends (12.3).
+function _planDayOutside(ds) {
+  const t = S.currentTrip || {};
+  return !!((t.startDate && ds < t.startDate) || (t.endDate && ds > t.endDate));
+}
+const PLAN_OUTSIDE_BADGE = ' <span class="cal7-outside">outside the trip</span>';
 
 function openDayPickerForPlace(placeId) {
   const p = S.planBank.find(x => x.id === placeId);
@@ -1443,7 +1466,7 @@ function openDayPickerForPlace(placeId) {
   html += '<div style="font-size:10px;color:var(--muted);text-align:center;margin:6px 0 8px">Tap to assign · tap again to unassign</div>';
   const _btnBase = 'font-size:11px;padding:5px 10px;border-radius:7px;cursor:pointer;font-weight:600;white-space:nowrap';
   html += '<div style="display:flex;gap:6px;justify-content:flex-end">' +
-    '<button style="' + _btnBase + ';background:none;border:1.5px solid #EF4444;color:#EF4444" onclick="closeModal();confirmDeletePlanPlace(\'' + placeId + '\')">✕ Remove</button>' +
+    '<button style="' + _btnBase + ';background:none;border:1.5px solid #EF4444;color:#EF4444" onclick="closeModal();confirmDeletePlanPlace(\'' + placeId + '\')">🗑 Delete</button>' +
     '<button style="' + _btnBase + ';background:none;border:1.5px solid var(--primary);color:var(--primary)" onclick="closeModal();editPlanPlace(\'' + placeId + '\')">✏️ Edit</button>' +
     '<button style="' + _btnBase + ';background:var(--primary);border:1.5px solid var(--primary);color:#fff" onclick="closeModal()">Done</button>' +
     '</div>';
@@ -2019,12 +2042,8 @@ function _filterPlanTypeList(val) {
   if (!list) return;
   const raw = (val || '').trim();
   const q = raw.replace(/^[^\w]+\s*/, '').toLowerCase();
-  const matches = _planTypeKeys.filter(k => {
-    if (!raw) return true;
-    const pt = LOCATION_TYPES[k];
-    return pt.label.toLowerCase().includes(q) || (pt.search && pt.search.toLowerCase().includes(q));
-  });
-  if (!matches.length) { list.style.display = 'none'; return; }
+  const matches = raw ? searchLocationTypes(_planTypeKeys, q) : _planTypeKeys;
+  if (!matches.length) { list.innerHTML = ''; list.style.display = 'none'; return; }
   list.innerHTML = matches.map(k => {
     const t = LOCATION_TYPES[k];
     return '<div class="suggest-item" data-key="' + k + '" onclick="_selectPlanType(\'' + k + '\')" style="font-size:12px;padding:7px 11px">' +
@@ -2229,19 +2248,16 @@ function _copyFallback(text, cb) {
 function executePlanImport() {
   if (!_planImportData || !_planImportData.length) return;
   const btn = document.getElementById('planImportBtn');
-  btn.disabled = true; btn.textContent = 'Importing…';
-  google.script.run
-    .withSuccessHandler(result => {
+  const count = _planImportData.length;
+  runLong('bulkImportPlanPlaces', [S.currentTrip.id, JSON.stringify(_planImportData)], {
+    label: 'Importing ' + count + ' place' + (count !== 1 ? 's' : '') + '…', button: btn,
+    ok: result => {
       closePlanImportModal();
       loadPlan();
       toast('Imported ' + result.added + ' place' + (result.added !== 1 ? 's' : '') + '!', 'ok');
-    })
-    .withFailureHandler(err => {
-      btn.disabled = false; btn.style.opacity = '1';
-      btn.textContent = 'Import ' + _planImportData.length + ' Places';
-      toast('Import failed: ' + err.message, 'err');
-    })
-    .bulkImportPlanPlaces(S.currentTrip.id, JSON.stringify(_planImportData));
+    },
+    fail: err => toast('Import failed: ' + err.message, 'err')
+  });
 }
 
 // Close pin/place menu when clicking anywhere outside it

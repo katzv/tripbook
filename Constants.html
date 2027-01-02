@@ -80,6 +80,24 @@ const CURRENCIES = [
   'ISK','AED','QAR','SAR','KWD','BHD','OMR','JOD','EGP'
 ];
 
+// The main local language of each country, for looking up a place's local name (64.3).
+// English-speaking countries are left out: their local name is the English one.
+const COUNTRY_LANGUAGE = {
+  'austria': 'de', 'germany': 'de', 'switzerland': 'de', 'liechtenstein': 'de',
+  'france': 'fr', 'belgium': 'fr', 'luxembourg': 'fr', 'monaco': 'fr',
+  'italy': 'it', 'san marino': 'it', 'vatican': 'it', 'spain': 'es', 'andorra': 'ca', 'portugal': 'pt',
+  'netherlands': 'nl', 'czech republic': 'cs', 'czechia': 'cs', 'slovakia': 'sk', 'poland': 'pl',
+  'hungary': 'hu', 'slovenia': 'sl', 'croatia': 'hr', 'serbia': 'sr', 'bosnia and herzegovina': 'bs',
+  'montenegro': 'sr', 'albania': 'sq', 'north macedonia': 'mk', 'bulgaria': 'bg', 'romania': 'ro',
+  'moldova': 'ro', 'greece': 'el', 'cyprus': 'el', 'turkey': 'tr', 'georgia': 'ka', 'armenia': 'hy',
+  'denmark': 'da', 'norway': 'no', 'sweden': 'sv', 'finland': 'fi', 'iceland': 'is',
+  'estonia': 'et', 'latvia': 'lv', 'lithuania': 'lt', 'ukraine': 'uk', 'russia': 'ru',
+  'israel': 'he', 'jordan': 'ar', 'egypt': 'ar', 'morocco': 'ar', 'united arab emirates': 'ar', 'uae': 'ar',
+  'japan': 'ja', 'china': 'zh', 'taiwan': 'zh-TW', 'hong kong': 'zh-HK', 'south korea': 'ko', 'korea': 'ko',
+  'thailand': 'th', 'vietnam': 'vi', 'indonesia': 'id', 'brazil': 'pt-BR', 'mexico': 'es', 'argentina': 'es',
+  'chile': 'es', 'peru': 'es', 'colombia': 'es'
+};
+
 const COUNTRY_CURRENCY = {
   'france':'EUR','germany':'EUR','italy':'EUR','spain':'EUR','portugal':'EUR',
   'netherlands':'EUR','belgium':'EUR','austria':'EUR','greece':'EUR','finland':'EUR',

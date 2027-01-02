@@ -4,7 +4,7 @@
 'use strict';
 
 function makeGoogleMaps(opts = {}) {
-  const log = { maps: [], markers: [], polylines: [], infoWindows: [], placeQueries: [] };
+  const log = { maps: [], markers: [], polylines: [], infoWindows: [], placeQueries: [], placeLookups: [], routes: [], predictionRequests: [], textSearches: [] };
   const places = opts.places || {}; // { photoFor: name => url|null, details: { placeId: {...} } }
 
   class LatLng {
@@ -107,7 +107,12 @@ function makeGoogleMaps(opts = {}) {
       setTimeout(() => cb([{ name: req.query, photos: url ? [photo(url)] : [] }], Status.OK), 0);
     }
     nearbySearch(req, cb) { setTimeout(() => cb(places.nearby || [], (places.nearby || []).length ? Status.OK : Status.ZERO_RESULTS), 0); }
-    textSearch(req, cb) { setTimeout(() => cb([], Status.ZERO_RESULTS), 0); }
+    // places.search(query) → [{ place_id, name, lat, lng }] answers text searches (62).
+    textSearch(req, cb) {
+      log.textSearches.push(req);
+      const found = (places.search ? places.search(req.query) : []).map(r => Object.assign({}, r, { geometry: { location: new LatLng(r.lat, r.lng) } }));
+      setTimeout(() => cb(found, found.length ? Status.OK : Status.ZERO_RESULTS), 0);
+    }
     getDetails(req, cb) {
       const d = (places.details || {})[req.placeId];
       setTimeout(() => {
@@ -119,8 +124,35 @@ function makeGoogleMaps(opts = {}) {
       }, 0);
     }
   }
-  class AutocompleteService { getPlacePredictions(req, cb) { setTimeout(() => cb([], Status.ZERO_RESULTS), 0); } }
+  class AutocompleteService {
+    getPlacePredictions(req, cb) {
+      log.predictionRequests.push(req);
+      const list = (places.predictions || []).filter(p => !req.input || p.structured_formatting.main_text.toLowerCase().includes(req.input.toLowerCase()));
+      setTimeout(() => cb(list, list.length ? Status.OK : Status.ZERO_RESULTS), 0);
+    }
+  }
   class AutocompleteSessionToken {}
+  // Place details in a chosen language (64.3): places.localNames = { placeId: { cs: 'Pravčická brána' } }.
+  class Place {
+    constructor(o) { this.id = o.id; this.requestedLanguage = o.requestedLanguage; log.placeLookups.push(o); }
+    fetchFields() {
+      const names = (places.localNames || {})[this.id] || {};
+      this.displayName = names[this.requestedLanguage] || names.en || null;
+      return Promise.resolve({ place: this });
+    }
+  }
+  // Driving routes (105): opts.drive(from, to) gives km, or null for no route.
+  class DirectionsService {
+    route(req, cb) {
+      log.routes.push(req);
+      const from = req.origin, to = req.destination;
+      const km = opts.drive ? opts.drive(from, to) : 10;
+      setTimeout(() => {
+        if (km == null) { cb(null, 'ZERO_RESULTS'); return; }
+        cb({ routes: [{ legs: [{ distance: { value: Math.round(km * 1000) } }] }] }, 'OK');
+      }, 0);
+    }
+  }
 
   const maps = {
     Map: GMap, Marker, Polyline, InfoWindow, LatLng, LatLngBounds,
@@ -132,7 +164,8 @@ function makeGoogleMaps(opts = {}) {
       trigger: (obj, name, ...args) => fire(obj, name, ...args),
       clearListeners(obj, name) { if (obj && obj._listeners) obj._listeners[name] = []; },
     },
-    places: { PlacesService, AutocompleteService, AutocompleteSessionToken, PlacesServiceStatus: Status },
+    places: { PlacesService, AutocompleteService, AutocompleteSessionToken, PlacesServiceStatus: Status, Place },
+    DirectionsService, TravelMode: { DRIVING: 'DRIVING' }, DirectionsStatus: { OK: 'OK' },
   };
   // Pins and route lines currently shown on a given map.
   log.pinsOn = map => log.markers.filter(m => m.map === map);

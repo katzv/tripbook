@@ -99,6 +99,17 @@ function init() {
       ctl.style.display = 'none';
   });
 
+  // The phone's back button behaves like the app's Back (G4.3).
+  // With a dialog open, it closes the dialog and stays on the page (G4.4).
+  if (google.script.history) google.script.history.setChangeHandler(() => {
+    if (closeOverlays()) {
+      const cur = (document.querySelector('.view.active') || {}).id;
+      google.script.history.push({ view: cur ? cur.replace('view-', '') : 'trips' });   // the next back still goes back a page
+      return;
+    }
+    goBack();
+  });
+
   setLoadProgress(25, 'Connecting to server…');
   tickLoadProgress(25, 88, 15000); // tick while waiting for both parallel calls
 
@@ -109,6 +120,12 @@ function init() {
       dbg('ERROR from server: ' + _loadErr);
       setLoadProgress(100, 'Connection failed');
       toast('Could not connect: ' + _loadErr, 'err');
+      // The loading screen gives way to an error the user can retry from (2.2).
+      navigate('trips');
+      document.getElementById('trips-list').innerHTML =
+        '<div class="empty"><div class="empty-icon">⚠️</div><div class="empty-title">Could not load your trips</div>' +
+        '<div class="empty-sub">' + esc(_loadErr) + '</div>' +
+        '<button class="btn btn-primary" style="width:auto;padding:13px 36px" onclick="location.reload()">&#8635; Retry</button></div>';
       hideLoading();
       return;
     }
@@ -122,6 +139,8 @@ function init() {
     setLoadProgress(100, 'Ready!');
     navigate('trips');
     hideLoading();
+    // Send anything saved on this device while offline (G2.3).
+    flushOutbox();
   }
 
   dbg('calling getTrips…');
@@ -146,11 +165,30 @@ function defaultTypes() {
 // NAVIGATION
 // =======================================================
 
-function navigate(view, params = {}) {
-  // Always close planner overlays when navigating away
-  const _fw = document.getElementById('plan-form-wrap');
-  if (_fw) { _fw.style.display = 'none'; document.body.style.overflow = ''; document.body.style.paddingRight = '0'; }
-  if (typeof _hideContextMenu === 'function') _hideContextMenu();
+// opts.back: going back, so the page is not added to the history again.
+// Opening the trip list starts the history afresh (G4).
+// Closes any dialog or overlay that is open. Returns true if one was (G4.4, G4.5).
+function closeOverlays() {
+  let closed = false;
+  const modal = document.getElementById('modalBg');
+  if (modal && modal.classList.contains('open')) { closeModal(); closed = true; }
+  const drp = document.getElementById('drpOverlay');
+  if (drp && drp.classList.contains('open')) { drp.classList.remove('open'); closed = true; }
+  const mp = document.getElementById('mapPickerOverlay');
+  if (mp && mp.style.display && mp.style.display !== 'none') {
+    if (typeof closeMapPicker === 'function') closeMapPicker(); else mp.style.display = 'none';
+    closed = true;
+  }
+  const fw = document.getElementById('plan-form-wrap');
+  if (fw && fw.style.display !== 'none') { fw.style.display = 'none'; document.body.style.overflow = ''; document.body.style.paddingRight = '0'; closed = true; }
+  const menu = document.getElementById('plannerContextMenu');
+  if (menu && menu.style.display && menu.style.display !== 'none') { if (typeof _hideContextMenu === 'function') _hideContextMenu(); else menu.style.display = 'none'; closed = true; }
+  return closed;
+}
+
+function navigate(view, params = {}, opts = {}) {
+  // Nothing open on one screen stays over the next one (G4.5).
+  closeOverlays();
 
   // Deactivate all
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
@@ -163,11 +201,12 @@ function navigate(view, params = {}) {
 
   fab.classList.add('hide');
   hBack.classList.add('hide');
+  document.getElementById('hHome').classList.toggle('hide', view === 'trips');
   hActs.innerHTML = '';
 
   if (view === 'trips') {
     hTitle.textContent = '✈ TripBook';
-    hActs.innerHTML = `<button class="hbtn" onclick="showImportJson()" style="margin-right:6px">&#8595; Import</button><button class="hbtn" onclick="navigate('new-trip')">+ New Trip</button>`;
+    hActs.innerHTML = `<button class="hbtn" onclick="showTripsMenu(event)" aria-haspopup="true" title="Import, back up or restore" style="margin-right:6px">&#8943; More</button><button class="hbtn" onclick="navigate('new-trip')">+ New Trip</button>`;
     renderTrips();
 
   } else if (view === 'new-trip') {
@@ -182,20 +221,21 @@ function navigate(view, params = {}) {
     fab.onclick = showAddExpense;
     fab.title = 'Add expense';
     fab.classList.remove('hide');
-    S.filter = 'All';
-    S._reportData = null; // reset so Report tab re-fetches for this trip
+    if (!opts.back) S.filter = 'All';
     S.expenseTab = 'list';
     ['list','report'].forEach(t => {
       document.getElementById('tab-exp-' + t).classList.toggle('on', t === 'list');
       document.getElementById('panel-exp-' + t).style.display = t === 'list' ? 'block' : 'none';
     });
-    loadExpenses();
+    // Once a trip's data is loaded, switching screens uses it without asking the server (P1).
+    if (S._expTrip === S.currentTrip.id) renderExpenses();
+    else loadExpenses();
 
   } else if (view === 'tracker') {
     hTitle.textContent = S.currentTrip.title + ' — Tracker';
     hBack.classList.remove('hide');
     hActs.innerHTML = _tripNavBtns('tracker');
-    fab.onclick = showCheckinForm;
+    fab.onclick = fabCheckin;
     fab.title = 'Add check-in';
     fab.classList.remove('hide');
     S.trackerTab = 'list';
@@ -203,8 +243,10 @@ function navigate(view, params = {}) {
       document.getElementById('tab-' + t).classList.toggle('on', t === 'list');
       document.getElementById('panel-' + t).style.display = t === 'list' ? 'block' : 'none';
     });
-    document.getElementById('ci-form-wrap').style.display = 'none';
-    loadCheckins();
+    // A check-in being typed stays open while the user looks at another screen (61.1).
+    if (!S._ciFormOpen) document.getElementById('ci-form-wrap').style.display = 'none';
+    if (S._ciTrip === S.currentTrip.id) renderTrackerViews();
+    else loadCheckins();
 
   } else if (view === 'planner') {
     hTitle.textContent = S.currentTrip.title + ' — Plan';
@@ -224,29 +266,40 @@ function navigate(view, params = {}) {
     });
     document.getElementById('plan-form-wrap').style.display = 'none';
     _hideContextMenu();
-    loadPlan();
+    if (S._planTrip === S.currentTrip.id) { renderPlanBank(); setTimeout(() => initPlannerMap(true), 50); }
+    else loadPlan();
 
   } else if (view === 'expense') {
     hTitle.textContent = S.currentExpenseId ? 'Edit Expense' : 'Add Expense';
     hBack.classList.remove('hide');
 
+  } else if (view === 'summary') {
+    hTitle.textContent = S.currentTrip.title + ' — Summary';
+    hBack.classList.remove('hide');
+    hActs.innerHTML = _tripNavBtns('summary');
+    loadSummary();
   }
 
-  navStack.push(view);
+  if (view === 'trips') navStack.length = 0;
+  if (!opts.back) {
+    if (opts.replace && navStack.length) navStack[navStack.length - 1] = view;
+    else navStack.push(view);
+    // One browser history entry per page, so the phone's back button has a step to undo (G4.3).
+    if (view !== 'trips' && !opts.replace && google.script.history) google.script.history.push({ view: view });
+  }
   window.scrollTo(0, 0);
 }
 
+// Back returns to the page the user actually came from (G4.1).
 function goBack() {
-  const activeEl = document.querySelector('.view.active');
-  const current = activeEl ? activeEl.id.replace('view-', '') : '';
-  if (current === 'expense') {
-    navigate('trip');
-  } else if (['trip', 'tracker', 'planner'].includes(current)) {
-    const def = (S.currentTrip && S.currentTrip.defaultView) || 'trip';
-    navigate(current === def ? 'trips' : def);
-  } else {
-    navigate('trips');
-  }
+  if (navStack.length > 1) navStack.pop();
+  const prev = navStack.length ? navStack[navStack.length - 1] : 'trips';
+  navigate(prev, {}, { back: true });
+}
+
+// The home button returns to the trip list from any page (G4.2).
+function goHome() {
+  navigate('trips');
 }
 
 function navBtn(view) {
@@ -259,10 +312,12 @@ function _tripNavBtns(current) {
   const btns = [
     { v: 'trip',    icon: '💰', label: 'Expenses', title: 'Track Expenses - what did I spent on during the trip' },
     { v: 'planner', icon: '📋', label: 'Plan',     title: 'Plan the trip - where should I go/sleep/eat' },
-    { v: 'tracker', icon: '📍', label: 'Track',    title: 'Track Locations - where did I visit' }
+    { v: 'tracker', icon: '📍', label: 'Track',    title: 'Track Locations - where did I visit' },
+    { v: 'summary', icon: '🧾', label: 'Summary',  title: 'Trip summary - spending, hotels, route and check-ins' }
   ];
+  // On a phone only the icons show, so all four fit beside Back and Home (G9.3).
   return btns.map(b =>
-    `<button class="hbtn hbtn-nav${b.v === current ? ' hbtn-cur' : ''}" onclick="navBtn('${b.v}')" title="${b.title}">${b.icon} ${b.label}</button>`
+    `<button class="hbtn hbtn-nav${b.v === current ? ' hbtn-cur' : ''}" onclick="navBtn('${b.v}')" title="${b.title}" aria-label="${b.label}">${b.icon}<span class="nav-label"> ${b.label}</span></button>`
   ).join('');
 }
 
@@ -368,6 +423,15 @@ function hasGpsCoords(place) {
   return isFinite(Number(place.lat)) && isFinite(Number(place.lng));
 }
 
+// The home screen's "App updated …" line (G12), in the device's own time.
+function appUpdatedLine(iso) {
+  const d = iso ? new Date(iso) : null;
+  if (!d || isNaN(d)) return '';
+  const p = n => String(n).padStart(2, '0');
+  return 'App updated ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) +
+    ', ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
 function fmtDate(d) {
   if (!d) return '';
   try {
@@ -381,6 +445,60 @@ function dateRange(s, e) {
   if (!e) return fmtDate(s) + ' →';
   if (!s) return '→ ' + fmtDate(e);
   return fmtDate(s) + ' – ' + fmtDate(e);
+}
+
+// How well a place type matches what was typed (56): 4 = its name contains it,
+// 3 = its other words do, 2 = its name is close despite a typo, 1 = one of its other
+// words is, 0 = no match. Typos count only from 4 letters: one wrong letter for up
+// to 5 letters, two for longer words.
+function locationTypeMatch(type, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return 4;
+  const label = type.label.toLowerCase(), extra = (type.search || '').toLowerCase();
+  if (label.includes(q)) return 4;
+  if ((' ' + extra).includes(' ' + q)) return 3;   // from the start of a word, so "musem" isn't found inside "amusement"
+  if (q.length < 4) return 0;
+  const allowed = q.length <= 5 ? 1 : 2;
+  const close = text => text.split(/[^a-z]+/).filter(w => w.length >= 3).some(w =>
+    _editDistance(q, w) <= allowed || (w.length > q.length && _editDistance(q, w.slice(0, q.length)) <= allowed - (q.length <= 5 ? 0 : 1)));
+  if (close(label)) return 2;
+  return close(extra) ? 1 : 0;
+}
+
+function _editDistance(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 3;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// Type keys for a search: exact matches first, then near misses, each by name.
+function searchLocationTypes(keys, query) {
+  return keys.map(k => ({ k, m: locationTypeMatch(LOCATION_TYPES[k], query) }))
+    .filter(x => x.m > 0)
+    .sort((a, b) => b.m - a.m || LOCATION_TYPES[a.k].label.localeCompare(LOCATION_TYPES[b.k].label))
+    .map(x => x.k);
+}
+
+// The filter bar shared by the Tracker and Planner calendars (G3, G10.3): one
+// date-range button, Clear, and the grid / list switch.
+function calFilterBar(o) {
+  const has = o.from || o.to;
+  const label = has ? (o.from || '…') + ' → ' + (o.to || '…') : 'All dates';
+  return '<div class="cal-filter-bar">' +
+    '<button type="button" class="btn btn-outline btn-sm cal-range-btn" onclick="openDrp(\'' + o.ctx + '\')" title="Show only a date range">&#128197; ' + esc(label) + '</button>' +
+    (has ? '<button type="button" class="btn btn-outline btn-sm" onclick="' + o.clearJs + '">&#10005; Clear</button>' : '') +
+    (o.extra || '') +
+    '<div class="cal-view-toggle" role="group" aria-label="Calendar view">' +
+      '<button type="button" class="' + (o.isList ? '' : 'on') + '" onclick="' + o.gridJs + '" title="Grid view" aria-label="Grid view">&#8862;</button>' +
+      '<button type="button" class="' + (o.isList ? 'on' : '') + '" onclick="' + o.listJs + '" title="List view" aria-label="List view">&#8801;</button>' +
+    '</div></div>';
 }
 
 function loadChartJs(cb) {

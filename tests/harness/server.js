@@ -56,8 +56,13 @@ function makeFetch(rates, state) {
     calls: state.calls,
     fetch(url) {
       state.calls.push(url);
-      if (state.outage) throw new Error('Address unavailable: ' + url);
       const u = new URL(url);
+      // Google Static Maps: answers with a picture (107).
+      if (u.hostname === 'maps.googleapis.com') {
+        const blob = { kind: 'image', url, getBytes: () => [1, 2, 3], getContentType: () => 'image/png' };
+        return { getResponseCode: () => 200, getBlob: () => blob, getContent: () => [1, 2, 3] };
+      }
+      if (state.outage) throw new Error('Address unavailable: ' + url);
       const p = u.pathname.replace(/^\//, '');
       const from = u.searchParams.get('from');
       const to = u.searchParams.get('to').split(',');
@@ -91,11 +96,22 @@ function makeSpreadsheetApp(log) {
       },
     });
   }
-  const sheet = {
-    setName: n => { log.sheetName = n; },
-    setColumnWidth() {}, setRowHeight() {}, setFrozenRows() {},
-    getRange: range,
-  };
+  log.sheets = log.sheets || [];
+  function makeSheet(name) {
+    const rec = { name, ranges: [], images: [] };
+    log.sheets.push(rec);
+    return {
+      setName: n => { log.sheetName = n; rec.name = n; },
+      getName: () => rec.name,
+      setColumnWidth() {}, setRowHeight() {}, setFrozenRows() {}, autoResizeColumns() {},
+      insertImage(blob, c, r) { rec.images.push({ blob, c, r }); },
+      getRange(r, c, nr, nc) {
+        const out = range(r, c, nr, nc);
+        rec.ranges.push(log.ranges[log.ranges.length - 1]);
+        return out;
+      },
+    };
+  }
   function richText() {
     const rt = { text: '', links: [], styles: [] };
     const b = {
@@ -112,7 +128,15 @@ function makeSpreadsheetApp(log) {
     return b;
   }
   return {
-    create(name) { log.created = name; return { getActiveSheet: () => sheet, getUrl: () => 'https://sheet.example/' + encodeURIComponent(name) }; },
+    create(name) {
+      log.created = name;
+      const first = makeSheet('Sheet1');
+      return {
+        getActiveSheet: () => first,
+        insertSheet: n => makeSheet(n),
+        getUrl: () => 'https://sheet.example/' + encodeURIComponent(name),
+      };
+    },
     newRichTextValue: richText,
     newTextStyle: textStyle,
     BorderStyle: { SOLID: 'SOLID' },
@@ -126,6 +150,7 @@ function createServer(opts = {}) {
   const fetchState = { calls: [], outage: !!opts.outage };
   const lockState = { depth: 0, acquired: 0, writesOutsideLock: [] };
   const sheetLog = { ranges: [] };
+  const blobLog = [];
   let uuidN = 0;
 
   // Track writes that happen while nobody holds the lock (D7).
@@ -147,6 +172,13 @@ function createServer(opts = {}) {
     UrlFetchApp: makeFetch(opts.rates || STANDARD_RATES, fetchState),
     Utilities: {
       getUuid: () => 'id' + String(++uuidN).padStart(4, '0'),
+      // Records HTML turned into a PDF, so export tests can read what it holds (107).
+      newBlob(data, type, name) {
+        const rec = { data: String(data), type, name };
+        blobLog.push(rec);
+        return { setName(n) { rec.name = n; return this; }, getAs(t) { return { type: t, name: rec.name, getBytes: () => [7, 7], source: rec }; } };
+      },
+      base64Encode: bytes => 'B64(' + (bytes && bytes.length) + ')',
       // Supports the patterns Code.gs uses: yyyy-MM-dd and yyyy-MM-dd'T'HH:mm.
       formatDate(d, tz, fmt) {
         const parts = {};
@@ -174,6 +206,7 @@ function createServer(opts = {}) {
   api.fetch = fetchState;
   api.lock = lockState;
   api.sheet = sheetLog;
+  api.blobs = blobLog;
   return api;
 }
 

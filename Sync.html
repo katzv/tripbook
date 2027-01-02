@@ -1,0 +1,342 @@
+<script>
+// =======================================================
+// DEVICE, OFFLINE OUTBOX AND PROGRESS
+// =======================================================
+
+// A random id for this device, so a device can be told when someone else's
+// later save replaced its change (D7). Nothing personal is stored.
+function deviceId() {
+  let id = null;
+  try { id = localStorage.getItem('tripbook_device'); } catch (e) {}
+  if (!id) {
+    id = 'dev-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    try { localStorage.setItem('tripbook_device', id); } catch (e) {}
+  }
+  return id;
+}
+
+// ---- Outbox (G2, P2, 4) ----
+// Every new or edited expense and check-in goes into the outbox first, is shown
+// in its list at once, and is sent to the server in the background. Entries made
+// offline wait on the device and are sent when the connection returns.
+// Each item: { clientId, kind: 'expense'|'checkin', fn, tripId, data, status: 'sending'|'waiting'|'failed', error }
+
+const OUTBOX_KEY = 'tripbook_outbox';
+const _outboxSending = new Set();
+let _outboxSeq = 0;
+
+function outboxItems() {
+  try { return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch (e) { return []; }
+}
+
+function _outboxWrite(items) {
+  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(items)); } catch (e) {}
+}
+
+function _outboxUpdate(clientId, change) {
+  const items = outboxItems();
+  const item = items.find(i => i.clientId === clientId);
+  if (item) { Object.assign(item, change); _outboxWrite(items); }
+  return item;
+}
+
+function _outboxRemove(clientId) {
+  _outboxWrite(outboxItems().filter(i => i.clientId !== clientId));
+}
+
+// New entries that reached the server: device id -> server id. A form still open
+// on such an entry, or a delete of it, then acts on the saved entry (G2.2).
+const SYNCED_KEY = 'tripbook_synced';
+const UPDATE_FN = { addExpense: 'updateExpense', saveCheckin: 'updateCheckin' };
+
+function syncedId(clientId) {
+  try { return JSON.parse(localStorage.getItem(SYNCED_KEY) || '{}')[clientId] || null; } catch (e) { return null; }
+}
+
+function _rememberSynced(clientId, serverId) {
+  let map = {};
+  try { map = JSON.parse(localStorage.getItem(SYNCED_KEY) || '{}'); } catch (e) {}
+  map[clientId] = serverId;
+  const keys = Object.keys(map);
+  keys.slice(0, Math.max(0, keys.length - 200)).forEach(k => delete map[k]);
+  try { localStorage.setItem(SYNCED_KEY, JSON.stringify(map)); } catch (e) {}
+}
+
+// Delete an entry made on this device. Returns the server id still to delete,
+// or null when nothing more is needed. A new entry on its way to the server is
+// marked deleted and removed from the server once its save returns.
+function outboxDelete(clientId) {
+  const items = outboxItems();
+  const item = items.find(i => i.clientId === clientId);
+  if (item) {
+    if (_outboxSending.has(clientId) && UPDATE_FN[item.fn]) {
+      item.deleted = true; item.ver = (item.ver || 0) + 1;
+      _outboxWrite(items);
+    } else {
+      _outboxRemove(clientId);
+    }
+    return item.data && item.data.id && String(item.data.id).indexOf('local-') !== 0 ? item.data.id : null;
+  }
+  return syncedId(clientId);
+}
+
+function newClientId() {
+  return 'local-' + deviceId() + '-' + Date.now().toString(36) + '-' + (++_outboxSeq);
+}
+
+// Queue a save. For an edit of an entry still waiting in the outbox, the waiting
+// entry is changed instead, so it is sent once with the latest values.
+function queueEntry(kind, fn, data) {
+  const items = outboxItems();
+  if (data.id && String(data.id).indexOf('local-') === 0) {
+    const waiting = items.find(i => i.clientId === data.id);
+    if (waiting) {
+      const merged = Object.assign({}, waiting.data, data);
+      delete merged.id;
+      waiting.data = merged;
+      waiting.ver = (waiting.ver || 0) + 1;
+      waiting.status = 'sending'; waiting.error = '';
+      _outboxWrite(items);
+      _outboxChanged(kind);
+      sendOutboxItem(waiting.clientId);
+      return waiting;
+    }
+    // Already on the server: save it as an edit of the saved entry.
+    const serverId = syncedId(data.id);
+    if (serverId) { data = Object.assign({}, data, { id: serverId }); fn = UPDATE_FN[fn] || fn; }
+  }
+  const item = {
+    clientId: newClientId(), kind, fn, tripId: data.tripId,
+    data: Object.assign({}, data, { by: deviceId() }),
+    status: 'sending', error: '', at: Date.now()
+  };
+  if (!data.id) item.data.clientId = item.clientId;
+  items.push(item);
+  _outboxWrite(items);
+  _outboxChanged(kind);
+  sendOutboxItem(item.clientId);
+  return item;
+}
+
+function _isNetworkError(message) {
+  return !navigator.onLine || /network|connection|HTTP 0|timed? ?out|offline/i.test(String(message || ''));
+}
+
+function _entryName(item) {
+  return (item && item.data && (item.data.expense || item.data.name)) || 'the entry';
+}
+
+function sendOutboxItem(clientId) {
+  const item = outboxItems().find(i => i.clientId === clientId);
+  if (!item || _outboxSending.has(clientId)) return;
+  if (!navigator.onLine) {
+    if (item.status !== 'waiting') { _outboxUpdate(clientId, { status: 'waiting' }); _outboxChanged(item.kind); }
+    return;
+  }
+  _outboxSending.add(clientId);
+  google.script.run
+    .withSuccessHandler(res => { _outboxSending.delete(clientId); _onOutboxSent(item, res, item.ver || 0); })
+    .withFailureHandler(err => { _outboxSending.delete(clientId); _onOutboxFailed(item, err); })
+    [item.fn](item.data);
+}
+
+function _onOutboxSent(item, res, sentVer) {
+  const name = _entryName(item);
+  const now = outboxItems().find(i => i.clientId === item.clientId);
+  if (res && res.success && res.id && UPDATE_FN[item.fn]) _rememberSynced(item.clientId, res.id);
+  if (res && res.success && now && now.deleted) {
+    // Deleted while its first save was on its way: remove it from the server too.
+    _outboxRemove(item.clientId);
+    google.script.run.withFailureHandler(err => toast('Error deleting: ' + err.message, 'err'))
+      [item.kind === 'checkin' ? 'deleteCheckin' : 'deleteExpense'](res.id, item.tripId);
+    _outboxChanged(item.kind, true);
+    return;
+  }
+  if (res && res.success && now && (now.ver || 0) !== (sentVer || 0)) {
+    // Edited while it was on its way: send the latest values (the server keeps one entry).
+    sendOutboxItem(item.clientId);
+    return;
+  }
+  if (res && res.success) {
+    _outboxRemove(item.clientId);
+    if (res.conflict) toast('Saved. Someone else changed "' + name + '" while you were editing; your version replaced theirs.', 'err');
+    else toast(item.kind === 'checkin' ? 'Check-in saved' : 'Expense saved', 'ok');
+  } else if (res && res.deleted) {
+    // A delete wins over an edit (D7.2): the entry stays deleted.
+    _outboxRemove(item.clientId);
+    toast('"' + name + '" was deleted on another device, so your change was not saved.', 'err');
+  } else if (now && now.deleted) {
+    _outboxRemove(item.clientId);   // deleted meanwhile, and it never saved
+  } else {
+    const reason = (res && res.error) || 'Save failed';
+    _outboxUpdate(item.clientId, { status: 'failed', error: reason });
+    toast('Not saved: ' + reason, 'err');
+  }
+  _outboxChanged(item.kind, true);
+}
+
+function _onOutboxFailed(item, err) {
+  const now = outboxItems().find(i => i.clientId === item.clientId);
+  if (now && now.deleted) { _outboxRemove(item.clientId); _outboxChanged(item.kind); return; }   // deleted meanwhile: nothing to send
+  const message = (err && err.message) || String(err);
+  if (_isNetworkError(message)) {
+    _outboxUpdate(item.clientId, { status: 'waiting', error: '' });
+  } else {
+    _outboxUpdate(item.clientId, { status: 'failed', error: message });
+    toast('Not saved: ' + message, 'err');
+  }
+  _outboxChanged(item.kind);
+}
+
+// Sends everything still waiting (not failed ones: those wait for Retry, 4.3).
+function flushOutbox() {
+  if (!navigator.onLine) return;
+  outboxItems().filter(i => i.status !== 'failed').forEach(i => sendOutboxItem(i.clientId));
+}
+
+function retryOutboxItem(clientId) {
+  const item = _outboxUpdate(clientId, { status: 'sending', error: '' });
+  if (!item) return;
+  _outboxChanged(item.kind);
+  sendOutboxItem(clientId);
+}
+
+function confirmDiscardOutboxItem(clientId) {
+  const item = outboxItems().find(i => i.clientId === clientId);
+  if (!item) return;
+  confirmDelete('Delete ' + (item.kind === 'checkin' ? 'Check-in' : 'Expense'),
+    'Delete "' + _entryName(item) + '"? It was never saved, so it cannot be recovered.',
+    () => { _outboxRemove(clientId); _outboxChanged(item.kind); toast('Deleted', 'ok'); });
+}
+
+// Entries of one kind for a trip still in the outbox.
+function outboxFor(kind, tripId) {
+  return outboxItems().filter(i => i.kind === kind && i.tripId === tripId);
+}
+
+// Merges waiting entries into a server list: new ones are added, edits replace
+// the entry they change. Each waiting entry carries _sync and _syncError.
+function withOutbox(kind, tripId, list) {
+  const out = list.map(x => x);
+  outboxFor(kind, tripId).filter(item => !item.deleted).forEach(item => {
+    const entry = Object.assign({}, item.data, { _sync: item.status, _syncError: item.error, _clientId: item.clientId });
+    if (item.data.id) {
+      const i = out.findIndex(x => x.id === item.data.id);
+      if (i >= 0) out[i] = Object.assign({}, out[i], entry);
+    } else {
+      entry.id = item.clientId;
+      out.push(entry);
+    }
+  });
+  return out;
+}
+
+// The small status line on a waiting or failed entry, with Retry and Delete.
+function syncBadge(entry) {
+  if (!entry || !entry._sync) return '';
+  const id = esc(entry._clientId);
+  if (entry._sync === 'failed') {
+    return '<div class="sync-badge failed" onclick="event.stopPropagation()">⚠ Not saved: ' + esc(entry._syncError || 'error') +
+      ' <button type="button" class="sync-btn sync-retry" onclick="event.stopPropagation();retryOutboxItem(\'' + id + '\')">Retry</button>' +
+      '<button type="button" class="sync-btn sync-discard" onclick="event.stopPropagation();confirmDiscardOutboxItem(\'' + id + '\')">&#128465; Delete</button></div>';
+  }
+  return '<div class="sync-badge" onclick="event.stopPropagation()">⏳ Waiting to sync' +
+    ' <button type="button" class="sync-btn sync-retry" onclick="event.stopPropagation();retryOutboxItem(\'' + id + '\')">Retry</button></div>';
+}
+
+// Re-draws the list a change belongs to; after a successful send the list is
+// reloaded from the server so it shows the saved entry.
+function _outboxChanged(kind, sent) {
+  if (!S.currentTrip) return;
+  const view = (document.querySelector('.view.active') || {}).id;
+  if (kind === 'expense') {
+    S._reportData = null;   // the report is worked out again on its next opening
+    if (sent) { S._expTrip = null; if (view === 'view-trip') loadExpenses(true); }
+    else if (view === 'view-trip') renderExpenses();
+  } else if (kind === 'checkin') {
+    if (sent) { if (view === 'view-tracker') refreshCheckinOrder(); else S._ciTrip = null; }
+    else if (view === 'view-tracker') renderTrackerViews();
+  }
+}
+
+// Notices about changes of this device that someone else's later save replaced (D7.1).
+function showReplacedNotices() {
+  google.script.run
+    .withSuccessHandler(list => {
+      if (!list || !list.length) return;
+      const names = list.map(n => '"' + (n.name || 'an entry') + '"').join(', ');
+      toast('Your change to ' + names + ' was replaced by a later edit on another device.', 'err');
+    })
+    .withFailureHandler(() => {})
+    .takeNotices(deviceId());
+}
+
+window.addEventListener('online', () => { toast('Back online: sending waiting entries…'); flushOutbox(); });
+window.addEventListener('offline', () => toast('You are offline. New expenses and check-ins are kept on this device until you are back online.'));
+setInterval(() => { if (outboxItems().some(i => i.status === 'waiting')) flushOutbox(); }, 30000);
+
+// ---- Progress bar for long operations (G11) ----
+// Shown only if the operation is still running after about a second, so quick
+// ones never flicker. While it shows, the button that started it is disabled.
+
+const Progress = {
+  _timer: null, _tick: null, _pct: 0, _known: false, _seq: 0, _current: 0, _buttons: {},
+  // Returns a token; end(token) ends only that operation. When a newer one has
+  // started, the bar is left to it, and each button is released by its own end (G11.8).
+  start(label, opts = {}) {
+    this._clearBar();
+    const token = ++this._seq;
+    this._current = token;
+    if (opts.button) { opts.button.disabled = true; this._buttons[token] = opts.button; }
+    this._pct = 0; this._known = false;
+    this._setLabel(label);
+    this._timer = setTimeout(() => {
+      this._timer = null;
+      document.getElementById('progressBar').classList.add('show');
+      this._tick = setInterval(() => { if (!this._known) this._setPct(Math.min(90, this._pct + (90 - this._pct) * 0.06)); }, 200);
+    }, opts.after == null ? 1000 : opts.after);
+    return token;
+  },
+  // Known progress: step 3 of 10 (G11.2).
+  step(done, total, label) {
+    this._known = true;
+    if (label) this._setLabel(label);
+    this._setPct(total ? Math.round(done / total * 100) : 0);
+  },
+  end(token) {
+    const t = token == null ? this._current : token;
+    if (this._buttons[t]) { this._buttons[t].disabled = false; delete this._buttons[t]; }
+    if (t !== this._current) return;   // a newer operation owns the bar
+    this._clearBar();
+  },
+  _clearBar() {
+    if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+    if (this._tick) { clearInterval(this._tick); this._tick = null; }
+    const bar = document.getElementById('progressBar');
+    if (bar) bar.classList.remove('show');
+    this._setPct(0);
+  },
+  _setLabel(label) { const el = document.getElementById('progressLabel'); if (el) el.textContent = label || 'Working…'; },
+  _setPct(p) { this._pct = p; const el = document.getElementById('progressFill'); if (el) el.style.width = p + '%'; }
+};
+
+// Runs a server operation behind the progress bar: runLong('getReport', [id], { label, button, ok, fail }).
+function runLong(fn, args, opts) {
+  const token = Progress.start(opts.label, { button: opts.button, after: opts.after });
+  google.script.run
+    .withSuccessHandler(res => { Progress.end(token); if (opts.ok) opts.ok(res); })
+    .withFailureHandler(err => { Progress.end(token); if (opts.fail) opts.fail(err); else toast((opts.errorPrefix || 'Failed: ') + ((err && err.message) || err), 'err'); })
+    [fn].apply(null, args || []);
+}
+
+// One dialog for every delete, with the same words everywhere (G10.1).
+function confirmDelete(title, message, onDelete) {
+  S._pendingDelete = onDelete;
+  showModal(title, `
+    <p style="color:var(--muted);margin-bottom:16px">${esc(message)}</p>
+    <div class="btn-row">
+      <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-danger" onclick="closeModal();const f=S._pendingDelete;S._pendingDelete=null;if(f)f()">&#128465; Delete</button>
+    </div>`);
+}
+</script>

@@ -1,6 +1,8 @@
 <!-- VIEW: TRIPS LIST -->
 <div class="view active" id="view-trips">
   <div id="trips-list"></div>
+  <div class="app-updated" id="appUpdated"></div>
+  <script>document.getElementById('appUpdated').textContent = appUpdatedLine(typeof APP_UPDATED === 'undefined' ? '' : APP_UPDATED);</script>
 </div>
 
 <!-- VIEW: NEW / EDIT TRIP -->
@@ -206,9 +208,26 @@ function cancelTripReorder(event) {
 }
 
 function openTrip(id) {
-  S.currentTrip = S.trips.find(t => t.id === id);
-  S.defaultRates = {};  // Reset rates only when switching trips
-  navigate(S.currentTrip.defaultView || 'trip');
+  const trip = S.trips.find(t => t.id === id);
+  if (!trip) return;
+  if (!S.currentTrip || S.currentTrip.id !== id) {
+    // A different trip: its data is loaded afresh (P1 keeps it while switching screens).
+    S.defaultRates = {};
+    S._expTrip = S._ciTrip = S._planTrip = null;
+    S._reportData = null;
+    S.calWeeks = S.summaryDrive = null;   // the summary export reads these
+    S._ciFormOpen = false;   // a half-typed check-in belongs to the other trip
+  }
+  S.currentTrip = trip;
+  showReplacedNotices();
+  const view = trip.defaultView || 'trip';
+  if (view === 'report') {
+    // The Report is a tab of the Expenses page (13).
+    navigate('trip');
+    switchExpenseTab('report');
+  } else {
+    navigate(view);
+  }
 }
 
 function editTripTitle(id) {
@@ -247,9 +266,9 @@ function editTripTitle(id) {
       </select>
     </div>
     <div class="btn-row" style="margin-top:14px">
-      <button id="rerateBtn" onclick="rerateExpenses()" style="background:none;border:none;color:var(--muted);font-size:11px;cursor:pointer;padding:0;white-space:nowrap;margin-right:auto">&#8635; Re-rate</button>
+      <button id="rerateBtn" class="btn btn-outline" onclick="rerateExpenses()" title="Re-rate expenses with historical rates" style="margin-right:auto">&#8635; Re-rate</button>
       <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
-      <button class="btn btn-primary" onclick="saveTripEdits()">&#10003; Save</button>
+      <button class="btn btn-primary" onclick="saveTripEdits()">Save</button>
     </div>`);
   setTimeout(() => { var el = document.getElementById('fEditTitle'); if (el) { el.focus(); el.select(); } }, 150);
 }
@@ -270,7 +289,7 @@ function saveTripEdits() {
   // Optimistic update — reflect immediately without waiting for server
   const t = S.trips.find(x => x.id === data.id);
   if (t) { t.title = data.title; t.country = data.country; t.startDate = data.startDate; t.endDate = data.endDate; t.defaultView = data.defaultView; }
-  if (S.currentTrip && S.currentTrip.id === data.id) {
+  if (S.currentTrip && S.currentTrip.id === data.id && S.currentTrip !== t) {
     S.currentTrip.title       = data.title;
     S.currentTrip.country     = data.country;
     S.currentTrip.startDate   = data.startDate;
@@ -294,21 +313,19 @@ function rerateExpenses() {
   const tripId = S._editingTripId;
   if (!tripId) return;
   const btn = document.getElementById('rerateBtn');
-  if (btn) { btn.disabled = true; btn.textContent = 'Fetching historical rates…'; }
-  google.script.run
-    .withSuccessHandler(r => {
+  runLong('rerateImportedExpenses', [tripId], {
+    label: 'Fetching historical exchange rates…', button: btn,
+    ok: r => {
       closeModal();
       const skipped = Number(r.unavailable || 0);
       const msg = 'Re-rated ' + r.updated + ' expense' + (r.updated !== 1 ? 's' : '') +
         (skipped ? '; left ' + skipped + ' unchanged because rates were unavailable' : ' with historical rates');
       toast(msg, skipped ? 'err' : 'ok');
-      if (S.currentTrip && S.currentTrip.id === tripId) loadExpenses(tripId);
-    })
-    .withFailureHandler(err => {
-      if (btn) { btn.disabled = false; btn.textContent = '↻ Re-rate expenses with historical rates'; }
-      toast('Re-rating failed: ' + err.message, 'err');
-    })
-    .rerateImportedExpenses(tripId);
+      S._reportData = null;
+      if (S.currentTrip && S.currentTrip.id === tripId) { S._expTrip = null; loadExpenses(true); }
+    },
+    fail: err => toast('Re-rating failed: ' + err.message, 'err')
+  });
 }
 
 function tripDays(t) {
@@ -428,7 +445,9 @@ function saveTrip() {
           .withSuccessHandler(trips => {
             S.trips = trips;
             S.currentTrip = trips.find(t => t.id === res.id);
-            navigate('trip');
+            S.defaultRates = {};
+            S._expTrip = S._ciTrip = S._planTrip = null;
+            navigate('trip', {}, { replace: true });
             toast('Trip created!', 'ok');
           })
           .getTrips();
@@ -447,19 +466,10 @@ function saveTrip() {
 
 function confirmDelTrip(id) {
   const t = S.trips.find(x => x.id === id);
-  showModal('Delete Trip', `
-    <p style="color:var(--muted);margin-bottom:8px">
-      Delete trip "<strong>${esc(t ? t.title : '')}</strong>" and all its expenses?
-    </p>
-    <p style="color:var(--danger);font-size:13px;margin-bottom:16px">This cannot be undone.</p>
-    <div class="btn-row">
-      <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
-      <button class="btn btn-danger" onclick="doDelTrip('${id}')">Delete</button>
-    </div>`);
+  confirmDelete('Delete Trip', 'Delete trip "' + (t ? t.title : '') + '" with all its expenses, check-ins, notes and plan? This cannot be undone.', () => doDelTrip(id));
 }
 
 function doDelTrip(id) {
-  closeModal();
   google.script.run
     .withSuccessHandler(() => {
       S.trips = S.trips.filter(t => t.id !== id);
@@ -476,19 +486,44 @@ function doDelTrip(id) {
 
 var _drp = { year: 0, month: 0, from: '', to: '', ctx: '' };
 
+// Every date range in the app is picked in this one calendar (G3): the trip's
+// dates (5, 12), dates of stay (35) and the Tracker and Planner calendar filters (66, 91).
+function _drpField(id, value) {
+  const el = document.getElementById(id);
+  if (value !== undefined && el) el.value = value;
+  return el ? el.value : '';
+}
+function _drpLabel(id, from, to, empty) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = from && to ? from + ' → ' + to : empty;
+  el.style.color = from && to ? 'var(--text)' : 'var(--muted)';
+}
+const DRP_TARGETS = {
+  trip:       { get: () => [_drpField('fTripStart'), _drpField('fTripEnd')],
+                set: (a, b) => { _drpField('fTripStart', a); _drpField('fTripEnd', b); _drpLabel('tripDrpLabel', a, b, 'Select dates…'); } },
+  edit:       { get: () => [_drpField('fEditStart'), _drpField('fEditEnd')],
+                set: (a, b) => { _drpField('fEditStart', a); _drpField('fEditEnd', b); _drpLabel('editDrpLabel', a, b, 'Select dates…'); } },
+  stay:       { get: () => [_drpField('fInfo2From'), _drpField('fInfo2To')],
+                set: (a, b) => { _drpField('fInfo2From', a); _drpField('fInfo2To', b); _drpLabel('stayDrpLabel', a, b, 'Select dates of stay…'); } },
+  trackerCal: { get: () => [S.calFilterFrom || '', S.calFilterTo || ''],
+                set: (a, b) => { S.calFilterFrom = a || null; S.calFilterTo = b || null; buildCalendar(); } },
+  planCal:    { get: () => [S.planCalFilterFrom || '', S.planCalFilterTo || ''],
+                set: (a, b) => { S.planCalFilterFrom = a || null; S.planCalFilterTo = b || null; buildPlannerCalendar(); } }
+};
+
 function openDrp(ctx) {
   _drp.ctx = ctx;
-  const startEl = document.getElementById(ctx === 'edit' ? 'fEditStart' : 'fTripStart');
-  const endEl   = document.getElementById(ctx === 'edit' ? 'fEditEnd'   : 'fTripEnd');
-  _drp.from = (startEl && startEl.value) || '';
-  _drp.to   = (endEl   && endEl.value)   || '';
-  const base = _drp.from ? new Date(_drp.from + 'T12:00:00Z') : new Date();
+  const target = DRP_TARGETS[ctx];
+  const [from, to] = target ? target.get() : ['', ''];
+  _drp.from = from || '';
+  _drp.to   = to || '';
+  const base = _drp.from ? new Date(_drp.from + 'T12:00:00Z') : (S.currentTrip && S.currentTrip.startDate && ctx !== 'trip' ? new Date(S.currentTrip.startDate + 'T12:00:00Z') : new Date());
   _drp.year  = base.getUTCFullYear();
   _drp.month = base.getUTCMonth();
   document.getElementById('drpOverlay').classList.add('open');
   _renderDrp();
 }
-
 function closeDrp() {
   document.getElementById('drpOverlay').classList.remove('open');
 }
@@ -540,31 +575,23 @@ function _renderDrp() {
   document.getElementById('drpConfirmBtn').disabled = !(from && to);
 }
 
+// First tap: start. Second tap: end; an earlier end swaps the two, so the range is
+// never backwards (G3.2), and the same day twice makes a one-day range.
 function drpClickDay(iso) {
   if (!_drp.from || (_drp.from && _drp.to)) {
     _drp.from = iso; _drp.to = '';
+  } else if (iso < _drp.from) {
+    _drp.to = _drp.from; _drp.from = iso;
   } else {
-    if (iso < _drp.from) { _drp.from = iso; _drp.to = ''; }
-    else if (iso === _drp.from) { _drp.from = ''; _drp.to = ''; }
-    else { _drp.to = iso; }
+    _drp.to = iso;
   }
   _renderDrp();
 }
 
 function drpConfirm() {
-  const startId = _drp.ctx === 'edit' ? 'fEditStart' : 'fTripStart';
-  const endId   = _drp.ctx === 'edit' ? 'fEditEnd'   : 'fTripEnd';
-  document.getElementById(startId).value = _drp.from;
-  document.getElementById(endId).value   = _drp.to;
-  const label = _drp.from + ' → ' + _drp.to;
-  if (_drp.ctx === 'edit') {
-    const el = document.getElementById('editDrpLabel');
-    if (el) { el.textContent = label; el.style.color = 'var(--text)'; }
-  } else {
-    const el = document.getElementById('tripDrpLabel');
-    if (el) { el.textContent = label; el.style.color = 'var(--text)'; }
-  }
+  const target = DRP_TARGETS[_drp.ctx];
   closeDrp();
+  if (target) target.set(_drp.from, _drp.to);
 }
 
 // =======================================================
@@ -659,9 +686,17 @@ function showImportJson() {
     </div>`);
 }
 
+// The Hebrew names the family uses for the built-in categories (21.1).
+const HEBREW_CATEGORY_NAMES = {
+  'Flight': 'טיסה', 'Lodging': 'מלון / לינה', 'Car Rental': 'השכרת רכב', 'Insurance': 'ביטוח', 'Petrol': 'דלק',
+  'Toll Roads': 'כבישי אגרה', 'Parking': 'חניה', 'Transportation': 'תחבורה', 'Meals': 'ארוחות / אוכל',
+  'Souvenirs': 'מזכרות', 'Attractions': 'אטרקציות', 'Phone': 'טלפון / סים', 'Other': 'אחר'
+};
+
+// The prompt lists the app's current categories, custom ones included (21.2).
 function _getExpImportPromptTemplate() {
-  const types = ['Flight','Lodging','Car Rental','Insurance','Petrol','Toll Roads',
-                 'Parking','Transportation','Meals','Souvenirs','Attractions','Phone','Other'];
+  const types = (S.expenseTypes && S.expenseTypes.length) ? S.expenseTypes : defaultTypes();
+  const hebrew = Object.keys(HEBREW_CATEGORY_NAMES).filter(t => types.includes(t)).map(t => HEBREW_CATEGORY_NAMES[t] + ' → ' + t).join(', ');
   return (
     'Convert the content below into TripBook import JSON.\n' +
     'Output ONLY a valid JSON object — no markdown fences, no explanation.\n\n' +
@@ -683,6 +718,7 @@ function _getExpImportPromptTemplate() {
     '- amount: numeric only, no currency symbols\n' +
     '- currency: ISO code (EUR, USD, ILS, GBP, etc.)\n' +
     '- Skip rows with no amount or no date\n' +
+    '- Category names may be in Hebrew; map them to the types above: ' + hebrew + '\n' +
     '- notes: optional free text\n\n' +
     'Content to convert:\n' +
     '[PASTE YOUR TABLE, LIST, URL, OR DESCRIPTION HERE]'
@@ -787,21 +823,115 @@ function _doJsonImport() {
   const preview = document.getElementById('importPreview');
   const btnRow  = document.getElementById('importBtnRow');
   if (preview) preview.innerHTML = '<div style="text-align:center;padding:12px;color:var(--muted)">Importing & fetching exchange rates...</div>';
-  btnRow.innerHTML = '<button class="btn btn-outline" onclick="closeModal()">Cancel</button>';
-  google.script.run
-    .withSuccessHandler(res => {
+  const importBtn = btnRow.querySelector('.btn-primary');
+  runLong('importFromJson', [parsed], {
+    label: 'Importing the trip and fetching exchange rates…', button: importBtn,
+    ok: res => {
       closeModal();
       S.trips = res.trips;
       renderTrips();
       const msg = 'Imported ' + res.imported + ' expenses' + (res.skipped ? ' (' + res.skipped + ' skipped)' : '');
       toast(msg, 'ok');
-    })
-    .withFailureHandler(err => {
+    },
+    fail: err => {
       if (preview) preview.innerHTML = `<div style="color:var(--danger);padding:8px">${esc(err.message)}</div>`;
       btnRow.innerHTML = '<button class="btn btn-outline" onclick="closeModal()">Cancel</button>';
       toast('Import failed: ' + err.message, 'err');
-    })
-    .importFromJson(parsed);
+    }
+  });
+}
+
+// =======================================================
+// TRIPS MENU: IMPORT, BACKUP, RESTORE (15, 108, 109)
+// =======================================================
+
+function showTripsMenu() {
+  showModal('More', `
+    <div style="display:grid;gap:10px">
+      <button class="btn btn-outline" onclick="closeModal();showImportJson()">&#8595; Import a past trip</button>
+      <button class="btn btn-outline" id="backupBtn" onclick="downloadBackup(this)">&#128190; Back up all trips</button>
+      <button class="btn btn-outline" onclick="showRestore()">&#8634; Restore from a backup</button>
+    </div>
+    <div class="btn-row" style="margin-top:14px"><button class="btn btn-outline" onclick="closeModal()">Cancel</button></div>`, true);
+}
+
+function _downloadFile(content, fileName, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadBackup(btn) {
+  runLong('getBackup', [], {
+    label: 'Preparing the backup of all trips…', button: btn,
+    ok: backup => {
+      closeModal();
+      const stamp = (backup.createdAt || new Date().toISOString()).slice(0, 10);
+      _downloadFile(JSON.stringify(backup, null, 1), 'TripBook backup ' + stamp + '.json', 'application/json');
+      toast('Backup saved: ' + backup.trips.length + ' trip' + (backup.trips.length !== 1 ? 's' : ''), 'ok');
+    },
+    fail: err => toast('Backup failed: ' + err.message, 'err')
+  });
+}
+
+function showRestore() {
+  showModal('Restore from a backup', `
+    <p style="color:var(--muted);font-size:13px;margin-bottom:10px">
+      Choose a TripBook backup file. Its trips are added as new trips; nothing you have now is changed or deleted.
+      A trip whose title already exists gets " (2)" added.
+    </p>
+    <input type="file" id="fRestoreFile" accept=".json,application/json" style="display:block;width:100%;font-size:14px;padding:6px 0;min-height:44px" onchange="_readRestoreFile(this)">
+    <div id="restorePreview" style="margin-top:10px"></div>
+    <div class="btn-row" id="restoreBtnRow"><button class="btn btn-outline" onclick="closeModal()">Cancel</button></div>`, true);
+}
+
+function _readRestoreFile(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => _previewRestore(e.target.result);
+  reader.readAsText(file);
+}
+
+function _previewRestore(text) {
+  const preview = document.getElementById('restorePreview');
+  const row = document.getElementById('restoreBtnRow');
+  let b = null;
+  try { b = JSON.parse(text); } catch (e) {}
+  if (!b || b.app !== 'TripBook' || !Array.isArray(b.trips)) {
+    preview.innerHTML = '<div style="color:var(--danger);font-size:13px">This file is not a TripBook backup.</div>';
+    return;
+  }
+  window._restoreParsed = b;
+  preview.innerHTML = '<div style="background:var(--bg);border-radius:10px;padding:12px;border:1px solid var(--border);font-size:13px">' +
+    '<strong>' + b.trips.length + '</strong> trip' + (b.trips.length !== 1 ? 's' : '') + ': ' + esc(b.trips.map(t => t.title).join(', ')) +
+    (b.createdAt ? '<div style="color:var(--muted);margin-top:4px">Backed up ' + esc(fmtDate(b.createdAt.slice(0, 10))) + '</div>' : '') + '</div>';
+  row.innerHTML = '<button class="btn btn-outline" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="restoreGoBtn" onclick="_doRestore(this)">&#8634; Restore</button>';
+}
+
+function _doRestore(btn) {
+  const b = window._restoreParsed;
+  if (!b) return;
+  runLong('restoreBackup', [b], {
+    label: 'Restoring trips from the backup…', button: btn,
+    ok: res => {
+      closeModal();
+      S.trips = res.trips;
+      renderTrips();
+      toast('Restored ' + res.restored + ' trip' + (res.restored !== 1 ? 's' : ''), 'ok');
+    },
+    fail: err => {
+      const p = document.getElementById('restorePreview');
+      if (p) p.innerHTML = '<div style="color:var(--danger);font-size:13px">' + esc(err.message) + '</div>';
+      toast('Restore failed: ' + err.message, 'err');
+    }
+  });
 }
 
 // =======================================================
@@ -821,7 +951,7 @@ function showAddType() {
     ? custom.map(t => `
         <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
           <span style="font-size:15px">${esc(t)}</span>
-          <button class="btn btn-danger btn-sm" style="width:auto" onclick='deleteType(${JSON.stringify(t)})'>&#10005; Delete</button>
+          <button class="btn btn-danger btn-sm" style="width:auto" onclick='deleteType(${JSON.stringify(t)})'>&#128465; Delete</button>
         </div>`).join('')
     : '<div style="color:var(--muted);font-size:13px;padding:6px 0">No custom types yet.</div>';
 
@@ -840,14 +970,19 @@ function showAddType() {
 }
 
 function deleteType(name) {
-  // Optimistic update
-  S.expenseTypes = S.expenseTypes.filter(t => t !== name);
-  populateTypeSelect();
-  toast('Type "' + name + '" deleted', 'ok');
-  showAddType();
-  google.script.run
-    .withFailureHandler(err => toast('Error deleting type: ' + err.message, 'err'))
-    .deleteExpenseType(name);
+  const inUse = (S.expenses || []).filter(e => e.type === name).length;
+  confirmDelete('Delete Category', 'Delete the category "' + name + '"?' +
+    (inUse ? ' Expenses using it will move to Other.' : ''), () => {
+    S.expenseTypes = S.expenseTypes.filter(t => t !== name);
+    populateTypeSelect();
+    // Expenses that used it move to Other (33.2).
+    (S.expenses || []).forEach(e => { if (e.type === name) e.type = 'Other'; });
+    toast('Category "' + name + '" deleted', 'ok');
+    google.script.run
+      .withSuccessHandler(() => { S._expTrip = null; S._reportData = null; })
+      .withFailureHandler(err => toast('Error deleting category: ' + err.message, 'err'))
+      .deleteExpenseType(name);
+  });
 }
 
 function saveNewType() {

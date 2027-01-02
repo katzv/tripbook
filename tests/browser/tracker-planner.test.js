@@ -48,9 +48,55 @@ test('D6.2 dayHotel.carriesOver: no hotel check-in on 03-11 → that day\'s hote
   app.close();
 });
 
-test.todo('D6.3 dayHotel.override / D6.4 dayHotel.overrideChoicesSameDay: no way to override a day\'s hotel yet');
+test('D6.3 dayHotel.override: choosing Hotel A for 03-10 uses A in the calendar, the next day\'s carry-over and the route, and is kept', async () => {
+  const app = await openTracker(twoHotels);
+  const a = app.server.loadCheckins(app.tripId).find(c => c.name === 'Hotel A');
+  app.run(`chooseDayHotel('2025-03-10')`);
+  app.run(`saveDayHotel('2025-03-10', ${JSON.stringify(a.id)})`);
+  await app.settle(50);
+  assert.equal(dayOf(app, '2025-03-10').hotel.name, 'Hotel A');
+  assert.equal(dayOf(app, '2025-03-11').hotel.name, 'Hotel A');
+  const order = app.json('trackerRouteOrder(trackerCheckins())').map(c => c.name);
+  assert.deepEqual(order, ['Hotel A', 'Prater']);   // without the choice: Hotel B, Prater
+  assert.deepEqual(app.server.getDayHotels(app.tripId), { '2025-03-10': a.id });
+  app.run(`saveDayHotel('2025-03-10', '')`);
+  await app.settle(50);
+  assert.equal(dayOf(app, '2025-03-10').hotel.name, 'Hotel B');
+  assert.deepEqual(app.server.getDayHotels(app.tripId), {});
+  app.close();
+});
 
-test('D6.2 dayHotel.stopsAtFlightOut: the day with a flight-out check-in has no carried-over hotel', async () => {
+test('D6.4 dayHotel.overrideChoicesSameDay: the choice lists only hotels checked in that day, and only days with two or more offer it', async () => {
+  const app = await openTracker((s, id) => {
+    twoHotels(s, id);
+    s.saveCheckin(ci(id, 'Hotel C', 'hotel', '2025-03-12T20:00'));
+  });
+  app.run('buildCalendar()');
+  app.run(`chooseDayHotel('2025-03-10')`);
+  const names = [...app.document.querySelectorAll('.day-hotel-choice')].map(b => b.textContent);
+  assert.equal(names.length, 3, names.join(' | '));   // "latest of the day" + A + B
+  assert.ok(names.some(n => /Hotel A/.test(n)) && names.some(n => /Hotel B/.test(n)));
+  assert.ok(!names.some(n => /Hotel C/.test(n)));
+  assert.equal(app.run(`_dayHotelChangeBtn(S.calWeeks.flat().find(d => d.ds === '2025-03-12'))`), '');
+  assert.notEqual(app.run(`_dayHotelChangeBtn(S.calWeeks.flat().find(d => d.ds === '2025-03-10'))`), '');
+  app.close();
+});
+
+test('D6.3 dayHotel.inBackup: the chosen hotels are part of the backup and come back on restore', () => {
+  const { createServer } = require('../harness/server');
+  const s = createServer();
+  const id = standardTrip(s);
+  const c = s.saveCheckin(ci(id, 'Hotel A', 'hotel', '2025-03-10T15:00'));
+  s.saveDayHotel(id, '2025-03-10', c.id);
+  const b = s.getBackup();
+  assert.deepEqual(b.data[id].dayHotels, { '2025-03-10': c.id });
+  s.deleteTrip(id);
+  assert.deepEqual(s.getDayHotels(id), {});
+  s.restoreBackup(JSON.parse(JSON.stringify(b)));
+  assert.deepEqual(s.getDayHotels(id), { '2025-03-10': c.id });
+});
+
+test('D6.5 dayHotel.stopsAtFlightOut: the day with a flight-out check-in has no carried-over hotel', async () => {
   const app = await openTracker((s, id) => {
     s.saveCheckin(ci(id, 'Hotel B', 'hotel', '2025-03-10T21:00'));
     s.saveCheckin(ci(id, 'VIE', 'flight-out', '2025-03-11T10:00'));
@@ -59,14 +105,14 @@ test('D6.2 dayHotel.stopsAtFlightOut: the day with a flight-out check-in has no 
   app.close();
 });
 
-test('D6.2 dayHotel.notPastLastCheckin: days after the last check-in get no carried-over hotel', async () => {
+test('D6.6 dayHotel.notPastLastCheckin: days after the last check-in get no carried-over hotel', async () => {
   const app = await openTracker(twoHotels);
   app.run("S.calFilterTo = '2025-03-13'");
   assert.equal(dayOf(app, '2025-03-13').hotel, null);
   app.close();
 });
 
-test('75.1/D6.2 sheetExport.sendsDayHotel: the calendar export sends each day\'s hotel, carried-over ones included', async () => {
+test('75.3/D6.2 sheetExport.sendsDayHotel: the calendar export sends each day\'s hotel, carried-over ones included', async () => {
   const app = await openTracker(twoHotels);
   app.run('buildCalendar(); exportCalendar()');
   await app.settle();
@@ -89,7 +135,7 @@ test('70.1 route.order.startsAtPrevHotel: day 2\'s route begins at day 1\'s hote
   app.close();
 });
 
-test('70.1/D6.2 route.order.carriedHotel: a two-night stay starts days 2 and 3 at the same hotel', async () => {
+test('70.2/D6.2 route.order.carriedHotel: a two-night stay starts days 2 and 3 at the same hotel', async () => {
   const app = await openTracker((s, id) => {
     s.saveCheckin(ci(id, 'Hotel B', 'hotel', '2025-03-10T21:00'));
     s.saveCheckin(ci(id, 'Prater', 'attraction', '2025-03-11T10:00'));
@@ -100,7 +146,7 @@ test('70.1/D6.2 route.order.carriedHotel: a two-night stay starts days 2 and 3 a
   app.close();
 });
 
-test('69.1 trackerMap.numbering: a hotel visited on two mornings keeps one pin with one number', async () => {
+test('69.3 trackerMap.numbering: a hotel visited on two mornings keeps one pin with one number', async () => {
   const app = await openTracker((s, id) => {
     s.saveCheckin(ci(id, 'Hotel B', 'hotel', '2025-03-10T21:00'));
     s.saveCheckin(ci(id, 'Prater', 'attraction', '2025-03-11T10:00'));
@@ -148,6 +194,41 @@ test('64.2 names.localAndEnglish: Pravčická brána shows as "Pravčická brán
 test('64.3 names.anyPlace: any place whose Google name differs shows both names', async () => {
   const app = await openTracker(() => {});
   assert.equal(app.run('trackerLocationLabel({ name: "Stephansdom", googlePlaceName: "St. Stephen\'s Cathedral" })'), "Stephansdom (St. Stephen's Cathedral)");
+  app.close();
+});
+
+test('64.3 names.lookedUp: picking a Google suggestion in a Czech trip saves the place\'s Czech name too, and shows both', async () => {
+  let id;
+  const app = await openApp({
+    maps: { places: { localNames: { ChIJpb: { cs: 'Pravčická brána', en: 'Pravčická Archway' } } } },
+    setup: s => { id = standardTrip(s, { title: 'Czechia', country: 'Czech Republic', currency: 'CZK' }); }
+  });
+  app.run(`openTrip(${JSON.stringify(id)}); navigate('tracker'); showCheckinForm()`);
+  await app.settle(100);
+  const el = app.document.createElement('div');
+  Object.entries({ 'data-name': 'Pravčická Archway', 'data-lat': '50.88', 'data-lng': '14.28', 'data-place-id': 'ChIJpb', 'data-type': 'attraction' })
+    .forEach(([k, v]) => el.setAttribute(k, v));
+  app.run('selectSuggestion')(el);
+  await app.settle(50);
+  assert.equal(app.maps.placeLookups.at(-1).requestedLanguage, 'cs');
+  app.run('saveCheckinUI()');
+  await app.settle(100);
+  const c = app.server.loadCheckins(id)[0];
+  assert.deepEqual([c.localName, c.googlePlaceName], ['Pravčická brána', 'Pravčická Archway']);
+  assert.equal(app.run('trackerLocationLabel')(c), 'Pravčická brána (Pravčická Archway)');
+  app.close();
+});
+
+test('64.3 names.noLookupInEnglish: in a trip to an English-speaking country no second name is looked up', async () => {
+  let id;
+  const app = await openApp({ maps: { places: {} }, setup: s => { id = standardTrip(s, { title: 'UK', country: 'United Kingdom', currency: 'GBP' }); } });
+  app.run(`openTrip(${JSON.stringify(id)}); navigate('tracker'); showCheckinForm()`);
+  await app.settle(100);
+  const el = app.document.createElement('div');
+  Object.entries({ 'data-name': 'Big Ben', 'data-lat': '51.5', 'data-lng': '-0.12', 'data-place-id': 'ChIJbb' }).forEach(([k, v]) => el.setAttribute(k, v));
+  app.run('selectSuggestion')(el);
+  await app.settle(50);
+  assert.equal(app.maps.placeLookups.length, 0);
   app.close();
 });
 

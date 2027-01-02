@@ -49,7 +49,7 @@
     <div class="frow">
       <div class="fg">
         <label>Amount <span class="req">*</span></label>
-        <input class="fc" id="fAmount" type="number" step="0.01" min="0"
+        <input class="fc" id="fAmount" type="number" step="0.01" min="0" inputmode="decimal"
                placeholder="0.00" oninput="scheduleRate()">
       </div>
       <div class="fg">
@@ -64,6 +64,8 @@
       <div class="rate-row" id="rateRow" style="display:none">
         <span class="badge loading" id="rateBadge">...</span>
         <span class="rate-text" id="rateText"></span>
+        <label class="fee-inline" id="feeWrap" style="display:none">fee
+          <input id="fFee" type="number" step="0.1" min="0" inputmode="decimal" aria-label="Card conversion fee in percent" oninput="onFeeInput()">%</label>
       </div>
     </div>
     <!-- Info 2 — dynamic -->
@@ -92,14 +94,18 @@
 // EXPENSE LIST VIEW
 // =======================================================
 
-function loadExpenses() {
+// quiet: refresh without the "Loading" placeholder, after a save.
+function loadExpenses(quiet) {
   const el = document.getElementById('expenseList');
-  el.innerHTML = '<div style="text-align:center;padding:40px;color:var(--muted)">Loading...</div>';
+  if (!quiet) el.innerHTML = '<div style="text-align:center;padding:40px;color:var(--muted)">Loading...</div>';
+  const tripId = S.currentTrip.id;
 
   google.script.run
     .withSuccessHandler(exps => {
+      if (!S.currentTrip || S.currentTrip.id !== tripId) return;
       S.expenses = exps || [];
-      renderExpenses();
+      S._expTrip = tripId;
+      if ((document.querySelector('.view.active') || {}).id === 'view-trip') renderExpenses();
     })
     .withFailureHandler(() => {
       el.innerHTML = '<div style="color:var(--danger);padding:20px">Failed to load expenses</div>';
@@ -115,19 +121,25 @@ function loadExpenses() {
   }
 }
 
+// The trip's expenses, with entries still waiting on this device (G2).
+function tripExpenses() {
+  return withOutbox('expense', S.currentTrip.id, S.expenses || []);
+}
+
 function renderExpenses() {
+  const all = tripExpenses();
   // Summary banner
-  const totalILS = S.expenses.reduce((s, e) => s + (parseFloat(e.amountILS) || 0), 0);
+  const totalILS = all.reduce((s, e) => s + (parseFloat(e.amountILS) || 0), 0);
   document.getElementById('tripSummary').innerHTML = `
     <div class="summary-banner">
       <div class="sum-country">📍 ${esc(S.currentTrip.country)} &nbsp;·&nbsp; ${S.currentTrip.currency}</div>
       <div class="sum-total">&#8362; ${fmt(totalILS)}</div>
-      <div class="sum-meta">${S.expenses.length} expense${S.expenses.length !== 1 ? 's' : ''}
+      <div class="sum-meta">${all.length} expense${all.length !== 1 ? 's' : ''}
         &nbsp;·&nbsp; ${dateRange(S.currentTrip.startDate, S.currentTrip.endDate)}</div>
     </div>`;
 
   // Filter chips
-  const types = ['All', ...new Set(S.expenses.map(e => e.type))];
+  const types = ['All', ...new Set(all.map(e => e.type))];
   const chipsEl = document.getElementById('filterChips');
   chipsEl.innerHTML = types.map(t => `
     <div class="chip${S.filter === t ? ' on' : ''}" onclick="setFilter('${t}')">
@@ -138,7 +150,7 @@ function renderExpenses() {
   chipsEl.onscroll = updateChipArrows;
 
   // Filtered + sorted
-  const filtered = S.filter === 'All' ? S.expenses : S.expenses.filter(e => e.type === S.filter);
+  const filtered = S.filter === 'All' ? all : all.filter(e => e.type === S.filter);
   const el = document.getElementById('expenseList');
 
   if (filtered.length === 0) {
@@ -182,7 +194,8 @@ function expCard(e) {
       <div class="exp-body">
         <div class="exp-name">${esc(e.expense)}</div>
         <div class="exp-meta">${esc(meta)}</div>
-        ${cancelCountdown ? `<div class="exp-cancel-caption">Free cancel free for ${cancelCountdown}</div>` : ''}
+        ${cancelCountdown ? `<div class="exp-cancel-caption">Free cancellation: ${cancelCountdown}</div>` : ''}
+        ${syncBadge(e)}
       </div>
       <div class="exp-amt">
         <div class="exp-orig">${e.currency !== 'ILS' ? num(e.amount) + ' ' + e.currency : ''}</div>
@@ -197,14 +210,11 @@ function formatStayRange(value) {
   return parts.length === 2 ? shortDate(parts[0]) + '-' + shortDate(parts[1]) : value;
 }
 
+// Whole days until the free-cancellation deadline (36): "4 days left", nothing on or after it.
 function freeCancelCountdown(dateStr) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '') || dateStr <= today()) return '';
-  const [year, month, day] = dateStr.split('-').map(Number);
-  const deadline = new Date(year, month - 1, day);
-  const remaining = deadline.getTime() - Date.now();
-  if (remaining <= 0) return '';
-  const hoursTotal = Math.floor(remaining / 3600000);
-  return `${Math.floor(hoursTotal / 24)}d ${hoursTotal % 24}h`;
+  const days = Math.round((Date.parse(dateStr + 'T00:00:00Z') - Date.parse(today() + 'T00:00:00Z')) / 86400000);
+  return days > 0 ? days + (days === 1 ? ' day left' : ' days left') : '';
 }
 
 function setFilter(f) {
@@ -253,15 +263,56 @@ function showAddExpense() {
   clearExpForm();
   document.getElementById('delExpWrap').style.display = 'none';
   navigate('expense');
+  // The amount is ready to type as soon as the form opens (23.4).
+  setTimeout(() => { const a = document.getElementById('fAmount'); if (a) a.focus(); }, 0);
+}
+
+// The category of the last expense added to a trip on this device (23.2).
+function lastCategoryKey(tripId) { return 'tripbook_lastCat_' + tripId; }
+function lastCategory(tripId) {
+  try { return localStorage.getItem(lastCategoryKey(tripId)) || ''; } catch (e) { return ''; }
+}
+
+// The trip's own fee in percent, used only by expenses saved before each expense
+// had its own fee (D3.6); trips older than fees count as 0%.
+function tripFeePct(trip) {
+  const n = parseFloat(trip && trip.fee);
+  return isFinite(n) && n >= 0 ? n : 0;
+}
+
+// Each foreign expense has its own fee, set in the small field on the rate line (D3).
+// A new expense starts with the last fee used on this trip on this device, 1% at first (D3.4).
+function lastFeeKey(tripId) { return 'tripbook_lastFee_' + tripId; }
+function lastFee(tripId) {
+  let v = null;
+  try { v = localStorage.getItem(lastFeeKey(tripId)); } catch (e) {}
+  const n = parseFloat(v);
+  return isFinite(n) && n >= 0 ? n : 1;
+}
+function formFee() {
+  const el = document.getElementById('fFee');
+  const n = parseFloat(el && el.value);
+  return isFinite(n) && n >= 0 ? n : 0;
+}
+function withFee(ils) {
+  return ils * (1 + formFee() / 100);
+}
+
+// A new fee changes the shekel value shown at once, at the rate on the rate line.
+function onFeeInput() {
+  if (S.manualILS || !(S._shownRate > 0)) return;
+  const amount = parseFloat(document.getElementById('fAmount').value);
+  if (amount > 0) document.getElementById('fILS').value = withFee(amount * S._shownRate).toFixed(2);
 }
 
 function editExpense(id) {
-  const e = S.expenses.find(x => x.id === id);
+  const e = tripExpenses().find(x => x.id === id);
   if (!e) return;
   S.currentExpenseId = id;
   // A shekel amount typed by hand stays as typed when the expense is edited (26).
   S.manualILS = e.rateSource === 'manual';
   S.lastRateInfo = null;
+  S._editingRev = e.rev || null;
   fillExpForm(e);
   document.getElementById('delExpWrap').style.display = 'flex';
   navigate('expense');
@@ -276,14 +327,19 @@ function clearExpForm() {
   document.getElementById('fAmount').value = '';
   document.getElementById('fILS').value    = '';
   document.getElementById('rateRow').style.display = 'none';
+  document.getElementById('fFee').value = S.currentTrip ? String(lastFee(S.currentTrip.id)) : '1';
+  S._shownRate = 0;
 
   // Default currency from trip
   const cur = (S.currentTrip && S.currentTrip.currency) || 'EUR';
   const sel = document.getElementById('fCurrency');
   sel.value = CURRENCIES.includes(cur) ? cur : 'EUR';
 
-  // First type
-  document.getElementById('fType').selectedIndex = 0;
+  // The last category used on this trip on this device, else the first (23.2, 23.3).
+  const typeSel = document.getElementById('fType');
+  const last = S.currentTrip && lastCategory(S.currentTrip.id);
+  if (last && Array.from(typeSel.options).some(o => o.value === last)) typeSel.value = last;
+  else typeSel.selectedIndex = 0;
   onTypeChange(null, false);
 }
 
@@ -296,6 +352,10 @@ function fillExpForm(e) {
   document.getElementById('fAmount').value = e.amount || '';
   document.getElementById('fILS').value    = e.amountILS || '';
   document.getElementById('fCurrency').value = e.currency || (S.currentTrip && S.currentTrip.currency) || 'EUR';
+  // The expense's own fee; one saved before that shows the trip fee it was saved with (D3.6).
+  const ownFee = parseFloat(e.fee);
+  document.getElementById('fFee').value = String(isFinite(ownFee) && ownFee >= 0 ? ownFee : tripFeePct(S.currentTrip));
+  S._shownRate = 0;
 
   // Set type (may be custom)
   const typeSel = document.getElementById('fType');
@@ -327,12 +387,12 @@ function onTypeChange(existingInfo2 = null, preserveCurrent = true) {
     wrap.style.display = 'block';
     lbl.textContent = 'Dates of Stay';
     const parts = existingInfo2 ? existingInfo2.split(' to ') : [];
-    inp.innerHTML = `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:8px;align-items:center;width:100%;min-width:0">
-      <input class="fc" id="fInfo2From" type="date" style="width:100%;min-width:0;padding-left:6px;padding-right:6px;font-size:14px" value="${esc(parts[0]||'')}">
-      <span style="color:var(--muted);flex-shrink:0">to</span>
-      <input class="fc" id="fInfo2To" type="date" style="width:100%;min-width:0;padding-left:6px;padding-right:6px;font-size:14px" value="${esc(parts[1]||'')}">
-      <input type="hidden" id="fInfo2">
+    // Dates of stay are picked in the one date-range calendar (G3).
+    inp.innerHTML = `<div class="drp-display" id="stayDrpDisplay" onclick="openDrp('stay')">
+      <span id="stayDrpLabel" style="color:${parts[0] ? 'var(--text)' : 'var(--muted)'}">${parts[0] && parts[1] ? esc(parts[0] + ' → ' + parts[1]) : 'Select dates of stay…'}</span>
     </div>
+    <input type="hidden" id="fInfo2From" value="${esc(parts[0]||'')}">
+    <input type="hidden" id="fInfo2To" value="${esc(parts[1]||'')}">
     <label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-weight:500">
       <input id="fBreakfastIncluded" type="checkbox" style="width:18px;height:18px;accent-color:var(--primary)">
       Breakfast included
@@ -383,10 +443,11 @@ function scheduleRate() {
     return;
   }
 
-  // Use pre-fetched today's rate for instant display (no async, no timing issues)
+  // Use pre-fetched today's rate for instant display (no async, no timing issues).
+  // The estimate includes the trip's conversion fee (D3, 24).
   const dr = S.defaultRates[cur];
   if (dr) {
-    document.getElementById('fILS').value = (amount * dr.rate).toFixed(2);
+    document.getElementById('fILS').value = withFee(amount * dr.rate).toFixed(2);
     showRate(dr.rate, 'default', dr.date, cur);
     return;
   }
@@ -401,7 +462,7 @@ function scheduleRate() {
         if (document.getElementById('fCurrency').value !== reqCur) return;
         if (result) {
           S.defaultRates[cur] = result; // cache for future use
-          document.getElementById('fILS').value = (amount * result.rate).toFixed(2);
+          document.getElementById('fILS').value = withFee(amount * result.rate).toFixed(2);
           showRate(result.rate, 'default', result.date, cur);
         } else {
           showRateFail();
@@ -427,13 +488,16 @@ function showRate(rate, source, date, fromCur) {
   const txt   = document.getElementById('rateText');
   row.style.display = 'flex';
   const cur = fromCur || document.getElementById('fCurrency').value;
+  // The fee field shows only where a fee applies: foreign currency, not typed by hand (D3).
+  document.getElementById('feeWrap').style.display = ['same', 'manual', 'fail'].includes(source) ? 'none' : '';
+  S._shownRate = parseFloat(rate) > 0 && source !== 'manual' && source !== 'same' ? parseFloat(rate) : 0;
 
   if (source === 'live') {
     badge.className = 'badge live'; badge.textContent = '✓ live rate';
     txt.textContent = `1 ${cur} = ${parseFloat(rate).toFixed(4)} ILS${date ? ' ('+fmtDate(date)+')' : ''}`;
   } else if (source === 'cached') {
-    badge.className = 'badge cached'; badge.textContent = '⚠ cached rate';
-    txt.textContent = `approx. 1 ${cur} = ${parseFloat(rate).toFixed(4)} ILS (${date || 'earlier'})`;
+    badge.className = 'badge cached'; badge.textContent = '⚠ last stored rate';
+    txt.textContent = `1 ${cur} = ${parseFloat(rate).toFixed(4)} ILS (${date ? fmtDate(date) : 'earlier'})`;
   } else if (source === 'manual') {
     badge.className = 'badge manual'; badge.textContent = '✎ manual';
     txt.textContent = 'You entered the ILS amount manually';
@@ -442,7 +506,14 @@ function showRate(rate, source, date, fromCur) {
     txt.textContent = '';
   } else if (source === 'default') {
     badge.className = 'badge default'; badge.textContent = '~ today\'s rate';
-    txt.textContent = `est. 1 ${cur} = ${parseFloat(rate).toFixed(4)} ILS (${date ? fmtDate(date) : 'today'})`;
+    txt.textContent = `1 ${cur} = ${parseFloat(rate).toFixed(4)} ILS (${date ? fmtDate(date) : 'today'})`;
+  } else if (source === 'historical') {
+    // The official rate for the expense's own date (D2), as saved.
+    badge.className = 'badge live'; badge.textContent = '✓ rate of ' + (date ? fmtDate(date) : 'the date');
+    txt.textContent = `1 ${cur} = ${parseFloat(rate).toFixed(4)} ILS`;
+  } else if (source === 'pending') {
+    badge.className = 'badge loading'; badge.textContent = 'rate set when synced';
+    txt.textContent = '';
   } else {
     badge.className = 'badge cached'; badge.textContent = '✗ unavailable';
     txt.textContent = 'Enter ILS amount manually';
@@ -459,6 +530,9 @@ function onManualILS() {
 }
 
 // ---- Save Expense ----
+// The entry goes to the list at once and is sent in the background (P2). Offline,
+// it waits on the device (G2). When the exact rate for the date is not known here,
+// the server looks it up and adds the fee (25, 28).
 
 function saveExpense() {
   const date    = document.getElementById('fDate').value;
@@ -467,14 +541,17 @@ function saveExpense() {
   const amount  = document.getElementById('fAmount').value;
   const cur     = document.getElementById('fCurrency').value;
   const ilsVal  = document.getElementById('fILS').value;
+  const amtNum  = parseFloat(amount);
+  const dr      = S.defaultRates[cur];
+  const exact   = cur === 'ILS' || S.manualILS || (dr && dr.date === date);
 
-  // Validation
+  // Validation: the shekel amount is needed only when it can't be worked out later.
   let valid = true;
   const fields = [
     ['fDate',   !date],
     ['fName',   !name],
-    ['fAmount', !amount || parseFloat(amount) <= 0],
-    ['fILS',    !ilsVal || parseFloat(ilsVal) <= 0]
+    ['fAmount', !amount || amtNum <= 0],
+    ['fILS',    exact && (!ilsVal || parseFloat(ilsVal) <= 0)]
   ];
   fields.forEach(([id, bad]) => {
     const el = document.getElementById(id);
@@ -484,57 +561,29 @@ function saveExpense() {
   if (!type) { toast('Please select an expense type', 'err'); return; }
   if (!valid) { toast('Please fill in all required fields', 'err'); return; }
 
-  const amtNum = parseFloat(amount);
-  const btn = document.getElementById('saveExpBtn');
-  const saveBtnLabel = btn.textContent;
-  btn.disabled = true;
-
-  // ILS currency: no conversion needed
-  if (cur === 'ILS') {
+  // An edit that leaves amount, currency and date alone keeps the stored rate and value (26.2);
+  // a changed fee is applied at that stored rate (D3.6).
+  const before = S.currentExpenseId && !S.manualILS && tripExpenses().find(e => e.id === S.currentExpenseId);
+  if (before && cur !== 'ILS' && Number(before.amount) === amtNum && before.currency === cur && before.date === date &&
+      before.rateSource !== 'pending' && Number(before.amountILS) > 0) {
+    const oldFee = parseFloat(before.fee);
+    const sameFee = (isFinite(oldFee) ? oldFee : tripFeePct(S.currentTrip)) === formFee();
+    const ils = sameFee || !(Number(before.rate) > 0) ? Number(before.amountILS) : parseFloat(withFee(amtNum * Number(before.rate)).toFixed(2));
+    _doSaveExpense(date, name, type, amtNum, cur, ils, Number(before.rate), before.rateSource, before.rateDate || date);
+  } else if (cur === 'ILS') {
     _doSaveExpense(date, name, type, amtNum, cur, amtNum, 1, 'same', date);
-    return;
-  }
-
-  // Manual ILS entry: use what the user typed
-  if (S.manualILS) {
+  } else if (S.manualILS) {
+    // A shekel amount typed by hand is kept as typed, with no fee (26, D3).
     const ilsNum = parseFloat(ilsVal);
     _doSaveExpense(date, name, type, amtNum, cur, ilsNum, ilsNum / amtNum, 'manual', date);
-    return;
+  } else if (dr && dr.date === date) {
+    _doSaveExpense(date, name, type, amtNum, cur, parseFloat(withFee(amtNum * dr.rate).toFixed(2)), dr.rate, dr.source, dr.date);
+  } else {
+    // The server looks up the rate for the expense's own date; until then the
+    // list shows today's estimate.
+    const estimate = dr ? parseFloat(withFee(amtNum * dr.rate).toFixed(2)) : (parseFloat(ilsVal) || 0);
+    _doSaveExpense(date, name, type, amtNum, cur, estimate, dr ? dr.rate : 0, 'pending', date);
   }
-
-  // If we already have today's pre-fetched rate AND the expense date matches, skip the API call
-  const dr = S.defaultRates[cur];
-  if (dr && dr.date === date) {
-    _doSaveExpense(date, name, type, amtNum, cur,
-      parseFloat((amtNum * dr.rate).toFixed(2)), dr.rate, dr.source, dr.date);
-    return;
-  }
-
-  // Fetch actual historical rate for the expense date (past-dated expenses)
-  btn.textContent = 'Fetching rate…';
-  google.script.run
-    .withSuccessHandler(result => {
-      if (!result) {
-        btn.disabled = false;
-        btn.textContent = saveBtnLabel;
-        toast('Historical rate unavailable. Enter the ILS amount manually or try again later.', 'err');
-        return;
-      }
-      const rateInfo = result || S.defaultRates[cur];
-      const ilsNum = rateInfo
-        ? parseFloat((amtNum * rateInfo.rate).toFixed(2))
-        : parseFloat(ilsVal);
-      const rate     = rateInfo ? rateInfo.rate        : (parseFloat(ilsVal) / amtNum);
-      const rateSrc  = rateInfo ? rateInfo.source      : 'manual';
-      const rateDate = rateInfo ? rateInfo.date        : date;
-      _doSaveExpense(date, name, type, amtNum, cur, ilsNum, rate, rateSrc, rateDate);
-    })
-    .withFailureHandler(() => {
-      btn.disabled = false;
-      btn.textContent = saveBtnLabel;
-      toast('Could not fetch the historical rate. Enter the ILS amount manually or try again later.', 'err');
-    })
-    .getExchangeRate(cur, 'ILS', date);
 }
 
 function _doSaveExpense(date, name, type, amtNum, cur, ilsNum, rate, rateSrc, rateDate) {
@@ -551,55 +600,44 @@ function _doSaveExpense(date, name, type, amtNum, cur, ilsNum, rate, rateSrc, ra
     date, expense: name, type,
     amount: amtNum, currency: cur,
     amountILS: ilsNum,
-    rate: rate || 1, rateDate: rateDate || date, rateSource: rateSrc,
+    rate: rate || (rateSrc === 'pending' ? 0 : 1), rateDate: rateDate || date, rateSource: rateSrc,
     info2, info3,
+    fee: cur !== 'ILS' && rateSrc !== 'manual' ? formFee() : undefined,
     breakfastIncluded: type === 'Lodging' && !!document.getElementById('fBreakfastIncluded')?.checked,
     freeCancelBefore: type === 'Lodging' ? (document.getElementById('fFreeCancelBefore')?.value || '') : ''
   };
 
-  const btn = document.getElementById('saveExpBtn');
-  btn.textContent = 'Saving…';
+  const editing = S.currentExpenseId;
+  if (editing) { data.id = editing; if (S._editingRev) data.basedOn = S._editingRev; }
+  else { try { localStorage.setItem(lastCategoryKey(S.currentTrip.id), type); } catch (e) {} }
+  if (data.fee !== undefined) { try { localStorage.setItem(lastFeeKey(S.currentTrip.id), String(data.fee)); } catch (e) {} }
 
-  const fn = S.currentExpenseId ? 'updateExpense' : 'addExpense';
-  if (S.currentExpenseId) data.id = S.currentExpenseId;
-
-  google.script.run
-    .withSuccessHandler(res => {
-      btn.disabled = false; btn.textContent = '💾 Save Expense';
-      if (res && res.success) {
-        navigate('trip');
-        toast(S.currentExpenseId ? 'Expense updated!' : 'Expense added!', 'ok');
-      } else {
-        toast('Save failed', 'err');
-      }
-    })
-    .withFailureHandler(err => {
-      btn.disabled = false; btn.textContent = '💾 Save Expense';
-      toast('Error: ' + err.message, 'err');
-    })
-    [fn](data);
+  queueEntry('expense', editing && String(editing).indexOf('local-') !== 0 ? 'updateExpense' : 'addExpense', data);
+  if (!navigator.onLine) toast('Saved on this device. It will sync when you are back online.', 'ok');
+  S.currentExpenseId = null;
+  goBack();
 }
 
 function confirmDeleteExpense() {
-  showModal('Delete Expense', `
-    <p style="color:var(--muted);margin-bottom:16px">
-      Delete "<strong>${esc((S.expenses.find(e=>e.id===S.currentExpenseId) || {}).expense || '')}</strong>"?
-      This cannot be undone.
-    </p>
-    <div class="btn-row">
-      <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
-      <button class="btn btn-danger" onclick="doDeleteExpense()">Delete</button>
-    </div>`);
+  const e = tripExpenses().find(x => x.id === S.currentExpenseId) || {};
+  confirmDelete('Delete Expense', 'Delete "' + (e.expense || '') + '"? This cannot be undone.', doDeleteExpense);
 }
 
 function doDeleteExpense() {
-  closeModal();
+  let id = S.currentExpenseId;
+  S._reportData = null;
+  if (String(id).indexOf('local-') === 0) {
+    const serverId = outboxDelete(id);
+    _outboxChanged('expense');
+    if (!serverId) { goBack(); toast('Expense deleted', 'ok'); return; }
+    id = serverId;   // it already reached the server
+  }
+  if (!navigator.onLine) { toast('You are offline. Deleting needs a connection.', 'err'); return; }
+  S.expenses = (S.expenses || []).filter(e => e.id !== id);
+  goBack();
   google.script.run
-    .withSuccessHandler(() => {
-      navigate('trip');
-      toast('Expense deleted', 'ok');
-    })
-    .withFailureHandler(err => toast('Error: ' + err.message, 'err'))
-    .deleteExpense(S.currentExpenseId, S.currentTrip.id);
+    .withSuccessHandler(() => toast('Expense deleted', 'ok'))
+    .withFailureHandler(err => { toast('Error: ' + err.message, 'err'); S._expTrip = null; loadExpenses(true); })
+    .deleteExpense(id, S.currentTrip.id);
 }
 </script>

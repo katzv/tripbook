@@ -1,0 +1,251 @@
+<!-- VIEW: SUMMARY (101–107) -->
+<div class="view" id="view-summary">
+  <div id="summaryContent"></div>
+</div>
+
+<script>
+// ---- Trip summary: spending, hotels, route and driving, check-ins, export ----
+
+const SUMMARY_MAP = { el: 'summary-map', map: 'summaryMap', markers: 'summaryMarkers', line: '_summaryLine' };
+
+// Opens the summary. It is loaded afresh each time, so it always matches the
+// trip's current expenses and check-ins; a progress bar shows meanwhile (G11).
+function loadSummary() {
+  const tripId = S.currentTrip.id;
+  const el = document.getElementById('summaryContent');
+  el.innerHTML = '<div class="sum-empty">Building the summary…</div>';
+  S.summaryMap = null;
+  S.calWeeks = S.summaryDrive = null;
+  runLong('getTripSummary', [tripId], {
+    label: 'Building the trip summary…',
+    ok: res => {
+      if (!S.currentTrip || S.currentTrip.id !== tripId) return;
+      if (!res) { el.innerHTML = '<div class="sum-empty">This trip has no data yet.</div>'; return; }
+      S._sumData = res;
+      S.checkins = res.checkins || [];
+      S.calDescs = res.calDescs || {};
+      S.dayHotels = res.dayHotels || {};
+      S._ciTrip = tripId;
+      S.driveLegs = res.driveLegs || {};
+      renderSummary();
+    },
+    fail: err => {
+      el.innerHTML = '<div class="sum-empty">The summary could not be loaded. ' + esc((err && err.message) || '') +
+        '<br><button class="btn btn-outline" style="margin-top:10px" onclick="loadSummary()">Try again</button></div>';
+    }
+  });
+}
+
+function renderSummary() {
+  const res = S._sumData;
+  const el = document.getElementById('summaryContent');
+  if (!res || !el) return;
+  el.innerHTML =
+    '<div class="sum-actions"><button type="button" class="btn btn-primary" id="sumExportBtn" onclick="showSummaryExport()">&#128229; Export…</button></div>' +
+    '<section class="sum-sec"><h3>Spending</h3><div id="sumSpending">' + summarySpendingHtml(res.report) + '</div></section>' +
+    '<section class="sum-sec"><h3>Hotels</h3><div id="sumHotels">' + summaryHotelsHtml(res.hotels || []) + '</div></section>' +
+    '<section class="sum-sec"><h3>Route</h3><div id="summary-map" class="sum-map"></div><div id="sumDrive" class="sum-drive">Working out the driving distance…</div></section>' +
+    '<section class="sum-sec"><h3>Check-ins</h3><div id="sumCalContent"></div></section>';
+  buildCalendar();
+  S.summaryMap = null;
+  loadGoogleMaps(() => {
+    if (!document.getElementById('summary-map')) return;
+    _renderLeafletMap(SUMMARY_MAP);
+    computeSummaryDrive();
+  });
+}
+
+// 102: the same figures as the Report (44–50).
+function summarySpendingHtml(r) {
+  const days = r.days || 0;
+  const nights = r.nights != null ? r.nights : Math.max(0, days - 1);
+  const cats = (r.categories || []).slice().sort((a, b) => b.totalILS - a.totalILS);
+  return '<div class="sum-total">&#8362; ' + fmt(r.totalILS) + ' <span>' + (days > 0 ? '₪' + fmt(r.totalILS / days) + ' /day' : '') + '</span></div>' +
+    '<div class="sum-meta">' + r.expenseCount + ' expense' + (r.expenseCount !== 1 ? 's' : '') + ' · ' + days + ' day' + (days !== 1 ? 's' : '') + ' · ' + nights + ' night' + (nights !== 1 ? 's' : '') + '</div>' +
+    '<table class="sum-table"><thead><tr><th>Category</th><th>Total</th><th>Share</th><th>Average</th></tr></thead><tbody>' +
+    cats.map(c => {
+      const lodging = c.type === 'Lodging';
+      const avg = lodging
+        ? (nights > 0 ? '₪' + fmt(c.totalILS / nights) + ' per night' : '– per night')
+        : (days > 0 ? '₪' + fmt(c.totalILS / days) + ' /day' : '–');
+      const pct = r.totalILS ? ((c.totalILS / r.totalILS) * 100).toFixed(1) + '%' : '0%';
+      return '<tr><td>' + (CAT_ICONS[c.type] || '📌') + ' ' + esc(typeLabel(c.type)) + '</td><td>₪' + fmt(c.totalILS) + '</td><td>' + pct + '</td><td>' + avg + '</td></tr>';
+    }).join('') + '</tbody></table>';
+}
+
+// 103: one row per hotel, nights and price per night, breakfast yes or no.
+function summaryHotelsHtml(hotels) {
+  if (!hotels.length) return '<div class="sum-empty">No hotel stays with dates.</div>';
+  return '<table class="sum-table"><thead><tr><th>Hotel</th><th>Dates</th><th>Nights</th><th>Per night</th><th>Breakfast</th></tr></thead><tbody>' +
+    hotels.map(h => '<tr><td>' + esc(h.name) + '</td><td>' + (h.from ? fmtDate(h.from) + ' – ' + fmtDate(h.to) : '–') + '</td><td>' + (h.nights || '–') +
+      '</td><td>' + (h.perNightILS != null ? '₪' + fmt(h.perNightILS) : '–') + '</td><td>' + (h.breakfast ? 'Yes' : 'No') + '</td></tr>').join('') +
+    '</tbody></table>';
+}
+
+// ---- Driving distance (105) ----
+// The route is the Tracker's (70), with check-ins that have no location left out.
+// A leg belongs to the later of its two days, so the drive back to the hotel in
+// the evening counts on that day. Flights add nothing.
+
+function driveLegKey(a, b) {
+  const f = p => (+p.lat).toFixed(5) + ',' + (+p.lng).toFixed(5);
+  return f(a) + '>' + f(b);
+}
+
+function summaryDriveLegs() {
+  const route = trackerRouteOrder(trackerCheckins().filter(hasGpsCoords));
+  const legs = [];
+  for (let i = 1; i < route.length; i++) {
+    const from = route[i - 1], to = route[i];
+    const a = localDateStr(from.timestamp), b = localDateStr(to.timestamp);
+    const key = driveLegKey(from, to);
+    const zero = (from.type === 'flight-out' && to.type === 'flight-in') || key.split('>')[0] === key.split('>')[1];
+    legs.push({ key, date: a > b ? a : b, zero, from: { lat: +from.lat, lng: +from.lng }, to: { lat: +to.lat, lng: +to.lng } });
+  }
+  return legs;
+}
+
+function summaryDriveTotals(legs) {
+  const byDay = {}, unknown = [];
+  legs.forEach(l => {
+    if (!(l.date in byDay)) byDay[l.date] = 0;
+    if (l.zero) return;
+    const km = S.driveLegs[l.key];
+    if (km == null) { unknown.push(l.date); return; }
+    byDay[l.date] += km;
+  });
+  const days = Object.keys(byDay).sort().map(date => ({ date, km: Math.round(byDay[date]) }));
+  return { days, totalKm: days.reduce((a, d) => a + d.km, 0), unknown: unknown.length };
+}
+
+// Asks the map service for each leg not asked before, one at a time, remembers the
+// answers on the server (105.5), then shows the days.
+function computeSummaryDrive() {
+  const tripId = S.currentTrip.id;
+  const legs = summaryDriveLegs();
+  const seen = new Set();
+  const missing = legs.filter(l => !l.zero && !(l.key in S.driveLegs) && !seen.has(l.key) && seen.add(l.key));
+  const found = {};
+  const finish = () => {
+    if (Object.keys(found).length) google.script.run.withFailureHandler(() => {}).saveDriveLegs(tripId, found);
+    S.summaryDrive = summaryDriveTotals(legs);
+    renderSummaryDrive();
+  };
+  if (!missing.length || !window.google || !google.maps || !google.maps.DirectionsService) { finish(); return; }
+  const svc = new google.maps.DirectionsService();
+  let i = 0;
+  const next = () => {
+    if (!S.currentTrip || S.currentTrip.id !== tripId) return;
+    if (i >= missing.length) { finish(); return; }
+    const l = missing[i++];
+    svc.route({ origin: l.from, destination: l.to, travelMode: google.maps.TravelMode.DRIVING }, (res, status) => {
+      if (status === 'OK' && res && res.routes && res.routes[0]) {
+        const m = res.routes[0].legs.reduce((a, g) => a + ((g.distance && g.distance.value) || 0), 0);
+        found[l.key] = S.driveLegs[l.key] = Math.round(m / 100) / 10;
+      } else if (status === 'ZERO_RESULTS') {
+        found[l.key] = S.driveLegs[l.key] = 0;   // no road between them: nothing driven
+      }
+      next();
+    });
+  };
+  next();
+}
+
+function renderSummaryDrive() {
+  const el = document.getElementById('sumDrive');
+  const d = S.summaryDrive;
+  if (!el || !d) return;
+  const rows = d.days.filter(x => x.km > 0);
+  el.innerHTML = '<div class="sum-meta">Estimated driving, by the shortest road route between check-ins</div>' +
+    (rows.length ? '<table class="sum-table"><tbody>' + rows.map(x => '<tr><td>' + fmtDate(x.date) + '</td><td>' + x.km + ' km</td></tr>').join('') + '</tbody></table>' : '') +
+    '<div class="sum-total-line">Total: ' + d.totalKm + ' km</div>' +
+    (d.unknown ? '<div class="sum-meta">' + d.unknown + ' leg' + (d.unknown !== 1 ? 's' : '') + ' could not be estimated.</div>' : '');
+}
+
+// ---- Export (107) ----
+
+function showSummaryExport() {
+  showModal('Export the summary',
+    '<div class="sum-export">' +
+    '<div class="sum-export-h">Include</div>' +
+    '<label><input type="checkbox" id="sxSpending" checked> Spending and hotels</label>' +
+    '<label><input type="checkbox" id="sxCheckins" checked> Check-ins calendar and list</label>' +
+    '<label><input type="checkbox" id="sxMap" checked> Route map and driving</label>' +
+    '<div class="sum-export-h">As</div>' +
+    '<label><input type="radio" name="sxFormat" value="pdf" checked> PDF file</label>' +
+    '<label><input type="radio" name="sxFormat" value="sheet"> Google Sheet</label>' +
+    '</div>' +
+    '<div class="btn-row"><button class="btn btn-outline" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="sxGo" onclick="doSummaryExport()">&#128229; Export</button></div>', true);
+}
+
+function doSummaryExport() {
+  const d = document;
+  const parts = { spending: d.getElementById('sxSpending').checked, checkins: d.getElementById('sxCheckins').checked, map: d.getElementById('sxMap').checked };
+  if (!parts.spending && !parts.checkins && !parts.map) { toast('Choose at least one part to export', 'err'); return; }
+  const picked = d.querySelector('input[name="sxFormat"]:checked');
+  const format = picked ? picked.value : 'pdf';
+  closeModal();
+  if (parts.checkins) buildCalendar();   // always this trip's check-ins
+  const params = {
+    tripId: S.currentTrip.id, format, parts,
+    calendar: parts.checkins && S.calWeeks ? { weeks: calendarExportParams().weeks } : null,
+    list: parts.checkins ? summaryCheckinList() : [],
+    map: parts.map ? { imageUrl: summaryStaticMapUrl(), link: summaryMapsLink() } : null,
+    drive: parts.map && S.summaryDrive ? { days: S.summaryDrive.days, totalKm: S.summaryDrive.totalKm } : null
+  };
+  runLong('exportTripSummary', [params], {
+    label: format === 'pdf' ? 'Creating the PDF…' : 'Creating the Google Sheet…',
+    button: document.getElementById('sumExportBtn'),
+    ok: res => {
+      if (!res || !res.success) { toast('Export failed: ' + ((res && res.error) || 'unknown'), 'err'); return; }
+      if (res.format === 'pdf') {
+        const bytes = Uint8Array.from(atob(res.data), ch => ch.charCodeAt(0));
+        _downloadFile(bytes, res.fileName, res.mimeType);
+        toast('PDF downloaded', 'ok');
+      } else {
+        window.open(res.url, '_blank');
+        toast('Sheet created!', 'ok');
+      }
+    },
+    fail: err => toast('Export error: ' + err.message, 'err')
+  });
+}
+
+// The check-ins list for the export: one entry per day, in time order.
+function summaryCheckinList() {
+  const days = (S.calWeeks || []).flat().filter(d => d.inRange && d.cis.length);
+  return days.map(day => ({
+    date: day.ds,
+    label: CAL_DOW_EN[new Date(day.ds + 'T12:00:00Z').getUTCDay()] + ' ' + day.dd + '/' + day.mm,
+    items: day.cis.map(c => {
+      const m = trackerTypeMeta(c.type);
+      return { time: fmtCheckinTime(c.timestamp).split(', ').pop(), name: trackerLocationLabel(c), icon: m.icon || '', type: m.label || c.type };
+    })
+  }));
+}
+
+// Points along the route, thinned to at most n so the addresses stay short.
+function _summaryRoutePoints(n) {
+  const pts = trackerRouteOrder(trackerCheckins().filter(hasGpsCoords)).map(c => (+c.lat).toFixed(5) + ',' + (+c.lng).toFixed(5));
+  if (pts.length <= n) return pts;
+  const step = (pts.length - 1) / (n - 1);
+  return Array.from({ length: n }, (_, i) => pts[Math.round(i * step)]);
+}
+
+// 107.3: a picture of the route (Maps Static API) …
+function summaryStaticMapUrl() {
+  const pts = _summaryRoutePoints(60);
+  const q = ['size=640x400', 'scale=2', 'maptype=roadmap'];
+  if (pts.length) q.push('markers=' + encodeURIComponent('size:small|color:0x1565C0|' + pts.join('|')));
+  if (pts.length > 1) q.push('path=' + encodeURIComponent('color:0x1565C0AA|weight:3|' + pts.join('|')));
+  q.push('key=' + MAPS_API_KEY);
+  return 'https://maps.googleapis.com/maps/api/staticmap?' + q.join('&');
+}
+
+// … and a link that opens the same route in Google Maps.
+function summaryMapsLink() {
+  const pts = _summaryRoutePoints(25);
+  return 'https://www.google.com/maps/dir/' + pts.join('/');
+}
+</script>

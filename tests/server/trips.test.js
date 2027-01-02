@@ -31,16 +31,10 @@ test('5.2 trip.create.multiCountry: several countries are kept', () => {
   assert.equal(s.getTrips().find(x => x.id === id).country, 'Austria, Czechia');
 });
 
-test('5.1/D3.4 trip.create.feeStored: a new trip stores the conversion fee, default 1%', NEW, () => {
+test('5.1 trip.create.feeStored: a new trip keeps a 1% fee, used only by expenses saved before the fee moved to each expense', () => {
   const s = createServer();
   const id = s.createTrip({ title: 'T', country: 'Austria', currency: 'EUR' }).id;
   assert.equal(s.getTrips().find(x => x.id === id).fee, 1);
-});
-
-test('5.4 trip.create.feeStored: a fee of 2.5 is stored as 2.5', NEW, () => {
-  const s = createServer();
-  const id = standardTrip(s, { fee: 2.5 });
-  assert.equal(s.getTrips().find(x => x.id === id).fee, 2.5);
 });
 
 test('9.1/9.2 trip.order.saved: moving C above A gives C, A, B on every device', () => {
@@ -58,7 +52,7 @@ test('9.1 trip.order.saved: trips missing from the new order are kept at the end
   assert.deepEqual(s.getTrips().map(t => t.title), ['C', 'A', 'B']);
 });
 
-test('12 trip.update.fields: title, countries, dates and default area change', () => {
+test('12.4 trip.update.fields: title, countries, dates and default area change', () => {
   const s = createServer();
   const id = standardTrip(s);
   s.updateTrip({ id, title: 'Austria & Czechia', country: 'Austria, Czechia', startDate: '2025-03-09', endDate: '2025-03-13', defaultView: 'planner' });
@@ -74,14 +68,6 @@ test('12 trip.update.fields: editing a trip keeps its currency', () => {
   const id = standardTrip(s);
   s.updateTrip({ id, title: 'Austria 2025', country: 'Austria', startDate: '2025-03-09', endDate: '2025-03-15' });
   assert.equal(s.getTrips().find(x => x.id === id).currency, 'EUR');
-});
-
-test('12.2 trip.update.feeRecalc: fee 1% → 2% makes 100 EUR on 2025-03-10 = 402.90 ILS', NEW, () => {
-  const s = createServer();
-  const id = standardTrip(s);
-  s.addExpense(expense(id));
-  s.updateTrip({ id, title: 'Austria 2025', country: 'Austria', startDate: '2025-03-09', endDate: '2025-03-15', fee: 2 });
-  assert.equal(s.getExpenses(id)[0].amountILS, 402.9);
 });
 
 test('12.3 trip.update.shrinkKeepsPlan: shortening the trip keeps plans for the removed days', () => {
@@ -169,7 +155,7 @@ test('D5.4 nights.zeroSafe: a one-day trip has 1 day', () => {
   assert.equal(s.getReport(id).days, 1);
 });
 
-test('D5.1 nights.daysMinusOne: the report gives 6 nights for the standard trip', NEW, () => {
+test('D5.1 nights.daysMinusOne: the report gives 6 nights for the standard trip', () => {
   const s = createServer();
   const id = standardTrip(s);
   assert.equal(s.getReport(id).nights, 6);
